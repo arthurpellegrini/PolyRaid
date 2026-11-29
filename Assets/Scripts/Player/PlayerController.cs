@@ -1,8 +1,11 @@
-﻿using Cinemachine;
+﻿using System.Collections.Generic;
 using InputSystem;
+using SDD.Events;
+using Unity.Cinemachine;
 using Unity.Netcode;
 using UnityEngine;
 using UnityEngine.InputSystem;
+using UnityEngine.Rendering;
 
 namespace Player
 {
@@ -10,198 +13,547 @@ namespace Player
     [RequireComponent(typeof(PlayerInput))]
     public class PlayerController : NetworkBehaviour
     {
-        [Header("Player")] [Tooltip("Move speed of the character in m/s")] 
-        [SerializeField]
-        private float _moveSpeed = 4.0f;
-        [Tooltip("Sprint speed of the character in m/s")] 
-        [SerializeField]
-        private float _sprintSpeed = 6.0f;
-        [Tooltip("Rotation speed of the character")] 
-        [SerializeField]
-        private float _rotationSpeed = 1.0f;
-        [Tooltip("Acceleration and deceleration")] 
-        [SerializeField]
-        private float _speedChangeRate = 10.0f;
-        [Tooltip("The height the player can jump")] 
-        [SerializeField]
-        private float _jumpHeight = 1.2f;
-        [Tooltip("The character uses its own gravity value. The engine default is -9.81f")] 
-        [SerializeField]
-        private float _gravity = -15.0f;
-        [Tooltip("Time required to pass before being able to jump again. Set to 0f to instantly jump again")]
-        [SerializeField]
-        private float _jumpTimeout = 0.1f;
-        [Tooltip("Time required to pass before entering the fall state. Useful for walking down stairs")]
-        [SerializeField]
-        private float _fallTimeout = 0.15f;
-        
+        public const int MaxGrenadesPerLife = 2;
+        private const float StandingHeight = 1.72f;
+        private const float StandingCenterY = 0.90f;
+        private const float StandingEyeHeight = 1.58f;
+        private const float CrouchingHeight = 1.12f;
+        private const float CrouchingCenterY = 0.58f;
+        private const float CrouchingEyeHeight = 1.02f;
+        private const float BaseHipFov = 78f;
+        private const float AdsFov = 54f;
+
+        [Header("Player")]
+        [SerializeField] private float _moveSpeed = 5.4f;
+        [SerializeField] private float _sprintSpeed = 8.0f;
+        [SerializeField] private float _rotationSpeed = 1.0f;
+        [SerializeField] private float _speedChangeRate = 12.0f;
+        [SerializeField] private float _jumpHeight = 1.25f;
+        [SerializeField] private float _gravity = -18.0f;
+        [SerializeField] private float _jumpTimeout = 0.10f;
+        [SerializeField] private float _fallTimeout = 0.15f;
+
         [Header("Player Grounded")]
-        [Tooltip("If the character is grounded or not. Not part of the CharacterController built in grounded check")]
-        [SerializeField]
-        private bool _grounded = true;
-        [Tooltip("Useful for rough ground")] 
-        [SerializeField]
-        private float _groundedOffset = -0.14f;
-        [Tooltip("The radius of the grounded check. Should match the radius of the CharacterController")]
-        [SerializeField]
-        private float _groundedRadius = 0.25f;
-        [Tooltip("What layers the character uses as ground")] 
-        [SerializeField]
-        private LayerMask _groundLayers;
+        [SerializeField] private bool _grounded = true;
+        [SerializeField] private float _groundedOffset = -0.14f;
+        [SerializeField] private float _groundedRadius = 0.24f;
+        [SerializeField] private LayerMask _groundLayers;
 
         [Header("Cinemachine")]
-        [Tooltip("The follow target set in the Cinemachine Virtual Camera that the camera will follow")]
-        [SerializeField]
-        private GameObject _cinemachineCameraTarget;
-        [Tooltip("The follow target set in the Cinemachine Virtual Camera that the camera will follow")]
-        [SerializeField]
-        private CinemachineVirtualCamera _cinemachineVirtualCamera;
-        [Tooltip("How far in degrees can you move the camera up")] 
-        [SerializeField]
-        private Vector2 _yClamp = new Vector2(-60, 60);
-
-        // cinemachine
-        private float _cinemachineTargetPitch;
-        private Quaternion rotationCharacter;
-        private Quaternion rotationCamera;
-
-        // player
-        private float _speed;
-        private float _rotationVelocity;
-        private float _verticalVelocity;
-        private float _terminalVelocity = 53.0f;
-
-        // timeout deltatime
-        private float _jumpTimeoutDelta;
-        private float _fallTimeoutDelta;
-
-        // Animator
-        private int _xVelHash;
-        private int _yVelHash;
+        [SerializeField] private GameObject _cinemachineCameraTarget;
+        [SerializeField] private CinemachineVirtualCameraBase _cinemachineVirtualCamera;
+        [SerializeField] private Vector2 _yClamp = new Vector2(-82f, 82f);
 
         [SerializeField] public GameObject CharacterRig;
+        [SerializeField] private Weapon _weapon;
+
+        public readonly NetworkVariable<int> NetworkActiveWeapon = new NetworkVariable<int>(
+            (int)WeaponType.M4,
+            NetworkVariableReadPermission.Everyone,
+            NetworkVariableWritePermission.Owner);
+
         private Animator _animator;
         private CharacterController _controller;
         private PlayerInputController _input;
         private PlayerInput _playerInput;
+        private PlayerNetworkHealth _networkHealth;
+
         private GameObject _mainCamera;
+        private Camera _mainCameraComponent;
+        private CinemachineBrain _mainCameraBrain;
 
-        [SerializeField] private Weapon _weapon;
-        private Coroutine fireCoroutine;
+        private Transform _fpsCameraPivot;
+        private Transform _fpsWeaponMount;
+        private float _cinemachineTargetPitch;
+        private float _currentEyeHeight = StandingEyeHeight;
+        private float _currentFov = BaseHipFov;
 
-        public override void OnNetworkSpawn()
-        {
-            //If this is not the owner, turn of player inputs
-            if (!IsOwner) _playerInput.enabled = false;
-            _cinemachineVirtualCamera.Priority = IsOwner ? 10 : 0;
-        }
+        private float _speed;
+        private float _verticalVelocity;
+        private const float TerminalVelocity = 53.0f;
+        private float _jumpTimeoutDelta;
+        private float _fallTimeoutDelta;
+
+        private int _xVelHash;
+        private int _yVelHash;
+
+        private bool _isCrouching;
+        public bool IsCrouching => _isCrouching;
+
+        private int _grenadesRemaining = MaxGrenadesPerLife;
+        private float _nextGrenadeTime;
+
+        private readonly List<Renderer> _bodyRenderers = new List<Renderer>();
+        private readonly List<Renderer> _weaponRenderers = new List<Renderer>();
 
         private void Awake()
         {
-            // get a reference to our main camera
+            _controller = GetComponent<CharacterController>();
+            _input = GetComponent<PlayerInputController>();
+            _playerInput = GetComponent<PlayerInput>();
+            _networkHealth = GetComponent<PlayerNetworkHealth>();
+            if (CharacterRig != null) _animator = CharacterRig.GetComponent<Animator>();
+
+            // Upgrade legacy slow prefab speeds if needed
+            if (_moveSpeed < 5.0f) _moveSpeed = 5.4f;
+            if (_sprintSpeed < 7.5f) _sprintSpeed = 8.0f;
+            if (_yClamp.y < 75f) _yClamp = new Vector2(-82f, 82f);
+
+            _xVelHash = Animator.StringToHash("X_Velocity");
+            _yVelHash = Animator.StringToHash("Y_Velocity");
+
+            CacheCharacterRenderers();
+        }
+
+        private void CacheCharacterRenderers()
+        {
+            _bodyRenderers.Clear();
+            _weaponRenderers.Clear();
+
+            Renderer[] allRenderers = GetComponentsInChildren<Renderer>(true);
+            Transform weaponTransform = _weapon != null ? _weapon.transform : null;
+
+            foreach (Renderer r in allRenderers)
+            {
+                if (r == null) continue;
+                if (r.GetComponentInParent<Canvas>() != null) continue;
+
+                if (weaponTransform != null && r.transform.IsChildOf(weaponTransform))
+                {
+                    _weaponRenderers.Add(r);
+                }
+                else
+                {
+                    _bodyRenderers.Add(r);
+                }
+            }
+        }
+
+        public override void OnNetworkSpawn()
+        {
+            base.OnNetworkSpawn();
+            NetworkActiveWeapon.OnValueChanged += OnNetworkWeaponChanged;
+
+            // Disable noisy/broken legacy Cinemachine 3rdPersonFollow & Perlin on PlayerFollowCamera
+            DisableLegacyCinemachineRig();
+
+            if (!IsOwner)
+            {
+                if (_playerInput != null) _playerInput.enabled = false;
+                if (_weapon != null)
+                {
+                    _weapon.InitializeForPlayer(this, false);
+                    _weapon.ApplyExternalWeaponVisual((WeaponType)NetworkActiveWeapon.Value);
+                }
+                ApplyOwnerVisibilityAndDeadState(_networkHealth != null && _networkHealth.IsPlayerDead);
+                return;
+            }
+
+            // Local Owner FPS Setup
+            AcquireMainCameraForFirstPerson();
+            SetupLocalFpsCameraAndViewmodel();
+
+            if (_weapon != null)
+            {
+                _weapon.InitializeForPlayer(this, true);
+                NetworkActiveWeapon.Value = (int)WeaponType.M4;
+            }
+
+            RefillLoadoutLocal();
+
+            Transform initialSpawn = LevelManager.Instance != null ? LevelManager.Instance.GetRandomSpawn() : transform;
+            if (initialSpawn != null)
+            {
+                TeleportTo(initialSpawn.position, initialSpawn.rotation);
+            }
+
+            ApplyOwnerVisibilityAndDeadState(false);
+        }
+
+        public override void OnNetworkDespawn()
+        {
+            NetworkActiveWeapon.OnValueChanged -= OnNetworkWeaponChanged;
+            if (IsOwner)
+            {
+                RestoreMainCameraBrain();
+            }
+            base.OnNetworkDespawn();
+        }
+
+        public override void OnDestroy()
+        {
+            if (IsOwner)
+            {
+                RestoreMainCameraBrain();
+            }
+            base.OnDestroy();
+        }
+
+        private void OnNetworkWeaponChanged(int previousValue, int newValue)
+        {
+            if (IsOwner || _weapon == null) return;
+            _weapon.ApplyExternalWeaponVisual((WeaponType)newValue);
+        }
+
+        private void DisableLegacyCinemachineRig()
+        {
+            if (_cinemachineVirtualCamera != null)
+            {
+                _cinemachineVirtualCamera.Priority.Value = 0;
+                _cinemachineVirtualCamera.enabled = false;
+                MonoBehaviour[] cmBehaviours = _cinemachineVirtualCamera.GetComponentsInChildren<MonoBehaviour>(true);
+                foreach (MonoBehaviour mb in cmBehaviours)
+                {
+                    if (mb != null) mb.enabled = false;
+                }
+            }
+        }
+
+        private void AcquireMainCameraForFirstPerson()
+        {
             if (_mainCamera == null)
             {
-                _mainCamera = GameObject.FindGameObjectWithTag("MainCamera");
+                Camera cam = Camera.main;
+                _mainCamera = cam != null ? cam.gameObject : GameObject.FindGameObjectWithTag("MainCamera");
             }
-            _playerInput = gameObject.GetComponent<PlayerInput>();
+
+            if (_mainCamera != null)
+            {
+                _mainCameraComponent = _mainCamera.GetComponent<Camera>();
+                _mainCameraBrain = _mainCamera.GetComponent<CinemachineBrain>();
+                if (_mainCameraBrain != null)
+                {
+                    _mainCameraBrain.enabled = false; // Zero-lag direct FPS camera lock
+                }
+                if (_mainCameraComponent != null)
+                {
+                    _mainCameraComponent.nearClipPlane = 0.03f;
+                    _mainCameraComponent.fieldOfView = BaseHipFov;
+                }
+            }
+        }
+
+        private void RestoreMainCameraBrain()
+        {
+            if (_mainCameraBrain != null)
+            {
+                _mainCameraBrain.enabled = true;
+            }
+            if (_mainCameraComponent != null)
+            {
+                _mainCameraComponent.fieldOfView = 75f;
+            }
+        }
+
+        private void SetupLocalFpsCameraAndViewmodel()
+        {
+            if (_fpsCameraPivot == null)
+            {
+                GameObject pivotGo = new GameObject("FPSCameraPivot");
+                pivotGo.transform.SetParent(transform, false);
+                pivotGo.transform.localPosition = new Vector3(0f, StandingEyeHeight, 0.06f);
+                pivotGo.transform.localRotation = Quaternion.identity;
+                _fpsCameraPivot = pivotGo.transform;
+            }
+
+            if (_fpsWeaponMount == null)
+            {
+                GameObject mountGo = new GameObject("FPSWeaponMount");
+                mountGo.transform.SetParent(_fpsCameraPivot, false);
+                mountGo.transform.localPosition = Vector3.zero;
+                mountGo.transform.localRotation = Quaternion.identity;
+                _fpsWeaponMount = mountGo.transform;
+            }
+
+            if (_weapon != null)
+            {
+                _weapon.transform.SetParent(_fpsWeaponMount, false);
+                _weapon.transform.localPosition = new Vector3(0.22f, -0.22f, 0.44f);
+                _weapon.transform.localRotation = Quaternion.identity;
+                _weapon.transform.localScale = Vector3.one;
+                CacheCharacterRenderers();
+            }
+        }
+
+        public void ApplyOwnerVisibilityAndDeadState(bool isDead)
+        {
+            CacheCharacterRenderers();
+
+            for (int i = 0; i < _bodyRenderers.Count; i++)
+            {
+                Renderer r = _bodyRenderers[i];
+                if (r == null) continue;
+                r.enabled = !isDead;
+                if (!isDead)
+                {
+                    r.shadowCastingMode = IsOwner ? ShadowCastingMode.ShadowsOnly : ShadowCastingMode.On;
+                }
+            }
+
+            for (int i = 0; i < _weaponRenderers.Count; i++)
+            {
+                Renderer r = _weaponRenderers[i];
+                if (r == null) continue;
+                r.enabled = !isDead;
+                if (!isDead && IsOwner)
+                {
+                    r.shadowCastingMode = ShadowCastingMode.Off;
+                }
+            }
+        }
+
+        public void TeleportTo(Vector3 position, Quaternion rotation)
+        {
+            bool wasEnabled = _controller != null && _controller.enabled;
+            if (_controller != null) _controller.enabled = false;
+
+            transform.SetPositionAndRotation(position, Quaternion.Euler(0f, rotation.eulerAngles.y, 0f));
+            _verticalVelocity = -2f;
+            _cinemachineTargetPitch = 0f;
+            SetCrouchState(false);
+
+            if (_fpsCameraPivot != null)
+            {
+                _fpsCameraPivot.localRotation = Quaternion.identity;
+                if (_mainCamera != null)
+                {
+                    _mainCamera.transform.SetPositionAndRotation(_fpsCameraPivot.position, _fpsCameraPivot.rotation);
+                }
+            }
+
+            Physics.SyncTransforms();
+            if (_controller != null) _controller.enabled = wasEnabled || (_networkHealth == null || !_networkHealth.IsPlayerDead);
+        }
+
+        public void RefillLoadoutLocal()
+        {
+            if (!IsOwner) return;
+            _grenadesRemaining = MaxGrenadesPerLife;
+            if (EventManager.Instance != null)
+            {
+                EventManager.Instance.Raise(new PlayerGrenadeChangedEvent { eGrenades = _grenadesRemaining });
+            }
+            if (_weapon != null)
+            {
+                _weapon.ResetLoadout();
+                NetworkActiveWeapon.Value = (int)_weapon.CurrentWeapon;
+            }
+            if (_input != null)
+            {
+                _input.ResetTransientInputs();
+            }
         }
 
         private void Start()
         {
-            _animator = CharacterRig.GetComponent<Animator>();
-            _controller = GetComponent<CharacterController>();
-            _input = GetComponent<PlayerInputController>();
-
-            if (IsClient && IsOwner)
-            {
-                Transform newtransform = LevelManager.Instance.GetRandomSpawn();
-                transform.position = newtransform.position;
-                transform.rotation = newtransform.rotation;
-                _mainCamera.transform.position = newtransform.position;
-                _mainCamera.transform.rotation = newtransform.rotation;
-            }
-
-            // reset our timeouts on start
             _jumpTimeoutDelta = _jumpTimeout;
             _fallTimeoutDelta = _fallTimeout;
-
-            // Animator Hashes
-            _xVelHash = Animator.StringToHash("X_Velocity");
-            _yVelHash = Animator.StringToHash("Y_Velocity");
         }
 
         private void Update()
         {
-            if (!IsOwner) return; //If this is not the owner, skip Update()
-            _playerInput.enabled = GameManager.Instance.IsPlaying;
-            JumpAndGravity();
-            GroundedCheck();
-            Move();
-            if (_input.shoot)
+            if (!IsOwner) return;
+
+            bool isAlive = _networkHealth == null || !_networkHealth.IsPlayerDead;
+            bool canAct = GameManager.Instance != null && GameManager.Instance.IsPlaying && isAlive;
+
+            if (_playerInput != null && _playerInput.enabled != canAct)
             {
-                _weapon.Shoot();
-                _input.shoot = false;
+                _playerInput.enabled = canAct;
+            }
+
+            if (_input != null)
+            {
+                _input.PollCombatInputs(canAct);
+            }
+
+            if (!isAlive) return;
+
+            UpdateCrouchAndEyeHeight();
+            GroundedCheck();
+            JumpAndGravity();
+            Move(canAct);
+
+            if (canAct)
+            {
+                HandleWeaponsAndGadgets();
             }
         }
 
         private void LateUpdate()
         {
-            if (!IsOwner) return; //If this is not the owner, skip LateUpdate()
-            CameraRotation();
+            if (!IsOwner) return;
+
+            bool isAlive = _networkHealth == null || !_networkHealth.IsPlayerDead;
+            bool canLook = GameManager.Instance != null && GameManager.Instance.IsPlaying && isAlive;
+
+            if (canLook)
+            {
+                CameraRotation();
+            }
+
+            SyncFirstPersonCameraTransform();
+
+            if (_weapon != null && isAlive)
+            {
+                bool aiming = canLook && _input != null && _input.aimHeld;
+                bool sprinting = canLook && _input != null && _input.sprint && !_isCrouching && !aiming;
+                Vector2 mv = _input != null ? _input.move : Vector2.zero;
+                Vector2 lk = _input != null ? _input.look : Vector2.zero;
+                _weapon.UpdateFirstPersonViewmodel(Time.deltaTime, mv, lk, aiming, sprinting, _isCrouching);
+            }
+        }
+
+        private void UpdateCrouchAndEyeHeight()
+        {
+            bool wantCrouch = _input != null && _input.crouchActive && _grounded;
+            if (wantCrouch != _isCrouching)
+            {
+                SetCrouchState(wantCrouch);
+            }
+
+            float targetEye = _isCrouching ? CrouchingEyeHeight : StandingEyeHeight;
+            _currentEyeHeight = Mathf.Lerp(_currentEyeHeight, targetEye, Time.deltaTime * 14f);
+            if (_fpsCameraPivot != null)
+            {
+                _fpsCameraPivot.localPosition = new Vector3(0f, _currentEyeHeight, 0.06f);
+            }
+        }
+
+        private void SetCrouchState(bool crouching)
+        {
+            _isCrouching = crouching;
+            if (_controller != null)
+            {
+                _controller.height = crouching ? CrouchingHeight : StandingHeight;
+                _controller.center = new Vector3(0f, crouching ? CrouchingCenterY : StandingCenterY, 0f);
+            }
+
+            if (IsOwner && EventManager.Instance != null)
+            {
+                EventManager.Instance.Raise(new PlayerCrouchChangedEvent { eIsCrouching = crouching });
+            }
+        }
+
+        private void HandleWeaponsAndGadgets()
+        {
+            if (_input == null || _weapon == null) return;
+
+            if (_input.weaponSwitchRequest == 1)
+            {
+                _weapon.SelectWeapon(WeaponType.M4);
+                NetworkActiveWeapon.Value = (int)WeaponType.M4;
+            }
+            else if (_input.weaponSwitchRequest == 2)
+            {
+                _weapon.SelectWeapon(WeaponType.M19);
+                NetworkActiveWeapon.Value = (int)WeaponType.M19;
+            }
+            else if (_input.weaponSwitchRequest == -1)
+            {
+                _weapon.ToggleWeapon();
+                NetworkActiveWeapon.Value = (int)_weapon.CurrentWeapon;
+            }
+
+            if (_input.reloadPressedThisFrame)
+            {
+                _weapon.TryStartReload();
+            }
+
+            bool triggerFire = _weapon.IsAutoFire ? (_input.shootHeld || _input.shootPressedThisFrame) : _input.shootPressedThisFrame;
+            if (triggerFire && _fpsCameraPivot != null)
+            {
+                if (_weapon.TryShoot(_fpsCameraPivot, _input.aimHeld, out float recoilPitch, out float recoilYaw))
+                {
+                    _cinemachineTargetPitch = Mathf.Clamp(_cinemachineTargetPitch - recoilPitch, _yClamp.x, _yClamp.y);
+                    transform.Rotate(Vector3.up * recoilYaw);
+                }
+            }
+
+            if (_input.grenadePressedThisFrame && _grenadesRemaining > 0 && Time.time >= _nextGrenadeTime && _fpsCameraPivot != null)
+            {
+                _nextGrenadeTime = Time.time + 0.9f;
+                _grenadesRemaining--;
+                if (EventManager.Instance != null)
+                {
+                    EventManager.Instance.Raise(new PlayerGrenadeChangedEvent { eGrenades = _grenadesRemaining });
+                }
+
+                Vector3 throwOrigin = _fpsCameraPivot.position + _fpsCameraPivot.forward * 0.65f + Vector3.down * 0.08f;
+                Vector3 throwVel = _fpsCameraPivot.forward * 16.5f + Vector3.up * 3.4f;
+                ThrowGrenadeServerRpc(throwOrigin, throwVel);
+            }
         }
 
         private void GroundedCheck()
         {
-            // set sphere position, with offset
-            Vector3 spherePosition = new Vector3(transform.position.x, transform.position.y - _groundedOffset,
-                transform.position.z);
-            _grounded = Physics.CheckSphere(spherePosition, _groundedRadius, _groundLayers,
-                QueryTriggerInteraction.Ignore);
+            Vector3 spherePosition = new Vector3(transform.position.x, transform.position.y - _groundedOffset, transform.position.z);
+            int mask = _groundLayers.value != 0 ? _groundLayers.value : ~0;
+            _grounded = Physics.CheckSphere(spherePosition, _groundedRadius, mask, QueryTriggerInteraction.Ignore)
+                        || (_controller != null && _controller.isGrounded);
         }
 
         private void CameraRotation()
         {
-            if (_input.look.sqrMagnitude >= 0.01f) // if there is an input
+            if (_input == null || _input.look.sqrMagnitude < 0.0001f) return;
+
+            float baseSens = MenuManager.Instance != null ? MenuManager.Instance.MouseSensitivity : 0.16f;
+            float adsMultiplier = _input.aimHeld ? 0.65f : 1.0f;
+            float sens = baseSens * adsMultiplier * Mathf.Max(0.25f, _rotationSpeed);
+
+            _cinemachineTargetPitch -= _input.look.y * sens;
+            _cinemachineTargetPitch = Mathf.Clamp(_cinemachineTargetPitch, _yClamp.x, _yClamp.y);
+
+            float yawDelta = _input.look.x * sens;
+            transform.Rotate(Vector3.up * yawDelta);
+
+            if (_fpsCameraPivot != null)
             {
-                _cinemachineTargetPitch += _input.look.y * _rotationSpeed;
-                _rotationVelocity = _input.look.x * _rotationSpeed;
-                
-                // Update Cinemachine camera target pitch
-                _cinemachineTargetPitch =
-                    Mathf.Clamp(_cinemachineTargetPitch, _yClamp.x, _yClamp.y); // clamp our pitch rotation
-                _cinemachineCameraTarget.transform.localRotation =
-                    Quaternion.Euler(_cinemachineTargetPitch, 0.0f, 0.0f);
-                
-                // Rotate the player left and right
-                transform.Rotate(Vector3.up * _rotationVelocity);
+                _fpsCameraPivot.localRotation = Quaternion.Euler(_cinemachineTargetPitch, 0f, 0f);
+            }
+            if (_cinemachineCameraTarget != null)
+            {
+                _cinemachineCameraTarget.transform.localRotation = Quaternion.Euler(_cinemachineTargetPitch, 0f, 0f);
             }
         }
 
-        private void Move()
+        private void SyncFirstPersonCameraTransform()
         {
-            // set target speed based on move speed, sprint speed and if sprint is pressed
-            float targetSpeed = _input.sprint ? _sprintSpeed : _moveSpeed;
-
-            // a simplistic acceleration and deceleration designed to be easy to remove, replace, or iterate upon
-
-            // note: Vector2's == operator uses approximation so is not floating point error prone, and is cheaper than magnitude
-            // if there is no input, set the target speed to 0
-            if (_input.move == Vector2.zero) targetSpeed = 0.0f;
-
-            // a reference to the players current horizontal velocity
-            float currentHorizontalSpeed = new Vector3(_controller.velocity.x, 0.0f, _controller.velocity.z).magnitude;
-
-            float speedOffset = 0.1f;
-
-            // accelerate or decelerate to target speed
-            if (currentHorizontalSpeed < targetSpeed - speedOffset ||
-                currentHorizontalSpeed > targetSpeed + speedOffset)
+            if (_mainCamera == null || _fpsCameraPivot == null)
             {
-                // creates curved result rather than a linear one giving a more organic speed change
-                // note T in Lerp is clamped, so we don't need to clamp our speed
-                _speed = Mathf.Lerp(currentHorizontalSpeed, targetSpeed, Time.deltaTime * _speedChangeRate);
+                AcquireMainCameraForFirstPerson();
+                if (_mainCamera == null || _fpsCameraPivot == null) return;
+            }
 
-                // round speed to 3 decimal places
+            _mainCamera.transform.SetPositionAndRotation(_fpsCameraPivot.position, _fpsCameraPivot.rotation);
+
+            if (_mainCameraComponent != null)
+            {
+                bool aiming = _input != null && _input.aimHeld && (_weapon == null || !_weapon.IsReloading);
+                bool sprinting = _input != null && _input.sprint && !_isCrouching && !aiming && _input.move.y > 0.1f;
+                float targetFov = aiming ? AdsFov : (sprinting ? BaseHipFov + 5f : BaseHipFov);
+                _currentFov = Mathf.Lerp(_currentFov, targetFov, Time.deltaTime * 14f);
+                _mainCameraComponent.fieldOfView = _currentFov;
+            }
+        }
+
+        private void Move(bool canAct)
+        {
+            if (_controller == null || !_controller.enabled) return;
+
+            Vector2 moveVec = canAct && _input != null ? _input.move : Vector2.zero;
+            bool aiming = canAct && _input != null && _input.aimHeld;
+            bool sprinting = canAct && _input != null && _input.sprint && !_isCrouching && !aiming && moveVec.y > 0.1f;
+
+            float targetSpeed = _isCrouching ? 3.1f : (aiming ? _moveSpeed * 0.72f : (sprinting ? _sprintSpeed : _moveSpeed));
+            if (moveVec == Vector2.zero) targetSpeed = 0f;
+
+            float currentHorizontalSpeed = new Vector3(_controller.velocity.x, 0f, _controller.velocity.z).magnitude;
+            const float speedOffset = 0.1f;
+
+            if (currentHorizontalSpeed < targetSpeed - speedOffset || currentHorizontalSpeed > targetSpeed + speedOffset)
+            {
+                _speed = Mathf.Lerp(currentHorizontalSpeed, targetSpeed, Time.deltaTime * _speedChangeRate);
                 _speed = Mathf.Round(_speed * 1000f) / 1000f;
             }
             else
@@ -209,86 +561,83 @@ namespace Player
                 _speed = targetSpeed;
             }
 
-            // normalise input direction
-            Vector3 inputDirection = new Vector3(_input.move.x, 0.0f, _input.move.y).normalized;
-
-            // note: Vector2's != operator uses approximation so is not floating point error prone, and is cheaper than magnitude
-            // if there is a move input rotate player when the player is moving
-            if (_input.move != Vector2.zero)
+            Vector3 inputDirection = Vector3.zero;
+            if (moveVec != Vector2.zero)
             {
-                // move
-                inputDirection = transform.right * _input.move.x + transform.forward * _input.move.y;
+                inputDirection = (transform.right * moveVec.x + transform.forward * moveVec.y).normalized;
             }
 
-            // move the player
-            Vector3 motion = inputDirection.normalized * (_speed * Time.deltaTime) +
-                             new Vector3(0.0f, _verticalVelocity, 0.0f) * Time.deltaTime;
+            Vector3 motion = inputDirection * (_speed * Time.deltaTime) + new Vector3(0f, _verticalVelocity, 0f) * Time.deltaTime;
             _controller.Move(motion);
 
-            _animator.SetFloat(_xVelHash, _input.move.x * _speed);
-            _animator.SetFloat(_yVelHash, _input.move.y * _speed);
+            if (_animator != null)
+            {
+                _animator.SetFloat(_xVelHash, moveVec.x * _speed);
+                _animator.SetFloat(_yVelHash, moveVec.y * _speed);
+            }
         }
 
         private void JumpAndGravity()
         {
             if (_grounded)
             {
-                // reset the fall timeout timer
                 _fallTimeoutDelta = _fallTimeout;
+                if (_verticalVelocity < 0f) _verticalVelocity = -2f;
 
-                // stop our velocity dropping infinitely when grounded
-                if (_verticalVelocity < 0.0f)
+                if (_input != null && _input.jump && _jumpTimeoutDelta <= 0f)
                 {
-                    _verticalVelocity = -2f;
-                }
-
-                // Jump
-                if (_input.jump && _jumpTimeoutDelta <= 0.0f)
-                {
-                    // the square root of H * -2 * G = how much velocity needed to reach desired height
+                    if (_isCrouching) SetCrouchState(false);
                     _verticalVelocity = Mathf.Sqrt(_jumpHeight * -2f * _gravity);
+                    _input.jump = false;
                 }
 
-                // jump timeout
-                if (_jumpTimeoutDelta >= 0.0f)
-                {
-                    _jumpTimeoutDelta -= Time.deltaTime;
-                }
+                if (_jumpTimeoutDelta >= 0f) _jumpTimeoutDelta -= Time.deltaTime;
             }
             else
             {
-                // reset the jump timeout timer
                 _jumpTimeoutDelta = _jumpTimeout;
-
-                // fall timeout
-                if (_fallTimeoutDelta >= 0.0f)
-                {
-                    _fallTimeoutDelta -= Time.deltaTime;
-                }
-
-                // if we are not grounded, do not jump
-                _input.jump = false;
+                if (_fallTimeoutDelta >= 0f) _fallTimeoutDelta -= Time.deltaTime;
+                if (_input != null) _input.jump = false;
             }
 
-            // apply gravity over time if under terminal (multiply by delta time twice to linearly speed up over time)
-            if (_verticalVelocity < _terminalVelocity)
+            if (_verticalVelocity < TerminalVelocity)
             {
                 _verticalVelocity += _gravity * Time.deltaTime;
             }
         }
 
+        #region Combat VFX & Grenade Replication RPCs
+        [Rpc(SendTo.Server)]
+        public void ReportWeaponShotServerRpc(Vector3 endPoint, int weaponType)
+        {
+            BroadcastWeaponShotRpc(endPoint, weaponType);
+        }
+
+        [Rpc(SendTo.Everyone)]
+        private void BroadcastWeaponShotRpc(Vector3 endPoint, int weaponType)
+        {
+            if (IsOwner || _weapon == null) return;
+            _weapon.PlayRemoteShotEffects(endPoint, (WeaponType)weaponType);
+        }
+
+        [Rpc(SendTo.Server)]
+        private void ThrowGrenadeServerRpc(Vector3 origin, Vector3 velocity)
+        {
+            if (_networkHealth != null && _networkHealth.IsPlayerDead) return;
+            SpawnThrownGrenadeRpc(origin, velocity, OwnerClientId);
+        }
+
+        [Rpc(SendTo.Everyone)]
+        private void SpawnThrownGrenadeRpc(Vector3 origin, Vector3 velocity, ulong throwerId)
+        {
+            GrenadeProjectile.Spawn(origin, velocity, throwerId, IsServer);
+        }
+        #endregion
+
         private void OnDrawGizmosSelected()
         {
-            Color transparentGreen = new Color(0.0f, 1.0f, 0.0f, 0.35f);
-            Color transparentRed = new Color(1.0f, 0.0f, 0.0f, 0.35f);
-
-            if (_grounded) Gizmos.color = transparentGreen;
-            else Gizmos.color = transparentRed;
-
-            // when selected, draw a gizmo in the position of, and matching radius of, the grounded collider
-            Gizmos.DrawSphere(
-                new Vector3(transform.position.x, transform.position.y - _groundedOffset, transform.position.z),
-                _groundedRadius);
+            Gizmos.color = _grounded ? new Color(0f, 1f, 0f, 0.35f) : new Color(1f, 0f, 0f, 0.35f);
+            Gizmos.DrawSphere(new Vector3(transform.position.x, transform.position.y - _groundedOffset, transform.position.z), _groundedRadius);
         }
     }
 }
