@@ -1,44 +1,372 @@
-using System.Net;
+using System.Collections;
+using Player;
 using SDD.Events;
+using Unity.Collections;
 using Unity.Netcode;
+using UnityEngine;
+using UnityEngine.Rendering;
 
 public class PlayerNetworkHealth : NetworkBehaviour
 {
-    private int HealthPoint;
-    public int GetHealthPoint() => HealthPoint;
+    public const int MaxHealth = 100;
+    public const float RespawnDelaySeconds = 3.0f;
+
+    public NetworkVariable<int> Health = new NetworkVariable<int>(
+        MaxHealth, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+
+    public NetworkVariable<int> Kills = new NetworkVariable<int>(
+        0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+
+    public NetworkVariable<int> Deaths = new NetworkVariable<int>(
+        0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+
+    public NetworkVariable<int> Score = new NetworkVariable<int>(
+        0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+
+    public NetworkVariable<bool> IsDead = new NetworkVariable<bool>(
+        false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+
+    public NetworkVariable<FixedString32Bytes> PlayerName = new NetworkVariable<FixedString32Bytes>(
+        default, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+
+    public bool IsPlayerDead => IsDead.Value;
+    public int GetHealthPoint() => Health.Value;
+    public string DisplayName => PlayerName.Value.Length > 0 ? PlayerName.Value.ToString() : $"Agent_{OwnerClientId + 1}";
+
+    private PlayerController _playerController;
+    private CharacterController _characterController;
+    private Coroutine _serverRespawnCoroutine;
+    private Coroutine _localCountdownCoroutine;
+    private float _spawnImmunityUntil;
+
+    private void Awake()
+    {
+        _playerController = GetComponent<PlayerController>();
+        _characterController = GetComponent<CharacterController>();
+    }
 
     public override void OnNetworkSpawn()
     {
         base.OnNetworkSpawn();
-        HealthPoint = 100;
-    }
 
-    [ServerRpc(RequireOwnership = false)]
-    public void UpdateHealthServerRpc(int damage, ulong clientId)
-    {
-        var clientWithDamaged = NetworkManager.Singleton.ConnectedClients[clientId]
-            .PlayerObject.GetComponent<PlayerNetworkHealth>();
+        Health.OnValueChanged += OnHealthChanged;
+        Score.OnValueChanged += OnStatsChanged;
+        Kills.OnValueChanged += OnStatsChanged;
+        Deaths.OnValueChanged += OnStatsChanged;
+        IsDead.OnValueChanged += OnDeadStateChanged;
 
-        if (clientWithDamaged != null && clientWithDamaged.HealthPoint > 0)
+        if (IsServer)
         {
-            clientWithDamaged.HealthPoint -= damage;
+            Health.Value = MaxHealth;
+            IsDead.Value = false;
+            _spawnImmunityUntil = Time.time + 1.25f;
         }
 
-        // execute method on a client getting punch
-        NotifyHealthChangedClientRpc(damage, new ClientRpcParams
+        if (IsOwner)
         {
-            Send = new ClientRpcSendParams
-            {
-                TargetClientIds = new ulong[] { clientId }
-            }
+            string chosen = MenuManager.Instance != null ? MenuManager.Instance.PlayerDisplayName : $"Agent_{OwnerClientId + 1}";
+            if (chosen.Length > 28) chosen = chosen.Substring(0, 28);
+            PlayerName.Value = new FixedString32Bytes(chosen);
+
+            RaiseOwnerHealthEvent(Health.Value, false);
+            RaiseOwnerScoreEvent();
+        }
+
+        ApplyDeadVisualState(IsDead.Value);
+    }
+
+    public override void OnNetworkDespawn()
+    {
+        Health.OnValueChanged -= OnHealthChanged;
+        Score.OnValueChanged -= OnStatsChanged;
+        Kills.OnValueChanged -= OnStatsChanged;
+        Deaths.OnValueChanged -= OnStatsChanged;
+        IsDead.OnValueChanged -= OnDeadStateChanged;
+        base.OnNetworkDespawn();
+    }
+
+    private void OnHealthChanged(int previousValue, int newValue)
+    {
+        if (!IsOwner) return;
+        bool tookDamage = newValue < previousValue;
+        if (tookDamage)
+        {
+            ProceduralAudio.Play2D(ProceduralAudio.HurtThud, 0.70f, 0.05f);
+        }
+        RaiseOwnerHealthEvent(newValue, tookDamage);
+    }
+
+    private void OnStatsChanged(int previousValue, int newValue)
+    {
+        if (!IsOwner) return;
+        RaiseOwnerScoreEvent();
+    }
+
+    private void OnDeadStateChanged(bool previousValue, bool newValue)
+    {
+        ApplyDeadVisualState(newValue);
+    }
+
+    private void RaiseOwnerHealthEvent(int currentHp, bool tookDamage)
+    {
+        if (EventManager.Instance == null) return;
+        EventManager.Instance.Raise(new PlayerHealthChangedEvent
+        {
+            eHealth = currentHp,
+            eMaxHealth = MaxHealth,
+            eTookDamage = tookDamage
         });
     }
 
-    [ClientRpc]
-    public void NotifyHealthChangedClientRpc(int damage, ClientRpcParams clientRpcParams = default)
+    private void RaiseOwnerScoreEvent()
     {
-        if (IsOwner) return;
-        HealthPoint -= damage;
-        EventManager.Instance.Raise(new PlayerHealthChangedEvent() { eHealth = HealthPoint });
+        if (EventManager.Instance == null) return;
+        EventManager.Instance.Raise(new PlayerScoreChangedEvent
+        {
+            eScore = Score.Value,
+            eKills = Kills.Value,
+            eDeaths = Deaths.Value
+        });
+    }
+
+    // Legacy compatibility wrapper
+    public void UpdateHealthServerRpc(int damage, ulong clientId)
+    {
+        DealDamageServerRpc(damage, ulong.MaxValue, "M4", false);
+    }
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)]
+    public void DealDamageServerRpc(int damage, ulong attackerClientId, string weaponName, bool isHeadshot)
+    {
+        ApplyDamageServer(damage, attackerClientId, weaponName, isHeadshot, transform.position + Vector3.up * 1.2f);
+    }
+
+    public void ApplyDamageServer(int damage, ulong attackerClientId, string weaponName, bool isHeadshot, Vector3 hitPoint)
+    {
+        if (!IsServer) return;
+        if (damage <= 0 || IsDead.Value) return;
+        if (Time.time < _spawnImmunityUntil) return;
+        if (GameManager.Instance != null && GameManager.Instance.IsGameOver) return;
+
+        int nextHp = Mathf.Max(0, Health.Value - damage);
+        Health.Value = nextHp;
+        bool killed = nextHp == 0;
+
+        if (attackerClientId != OwnerClientId && attackerClientId != ulong.MaxValue)
+        {
+            BroadcastHitFeedbackRpc(attackerClientId, killed, isHeadshot, hitPoint);
+        }
+
+        if (killed)
+        {
+            HandleEliminationServer(attackerClientId, string.IsNullOrEmpty(weaponName) ? "M4" : weaponName, isHeadshot);
+        }
+    }
+
+    private void HandleEliminationServer(ulong attackerClientId, string weaponName, bool isHeadshot)
+    {
+        IsDead.Value = true;
+        Deaths.Value += 1;
+
+        string killerName = DisplayName;
+        PlayerNetworkHealth attackerHealth = null;
+
+        if (NetworkManager.Singleton != null &&
+            attackerClientId != ulong.MaxValue &&
+            NetworkManager.Singleton.ConnectedClients.TryGetValue(attackerClientId, out NetworkClient attackerClient) &&
+            attackerClient.PlayerObject != null)
+        {
+            attackerHealth = attackerClient.PlayerObject.GetComponent<PlayerNetworkHealth>();
+            if (attackerHealth != null)
+            {
+                killerName = attackerHealth.DisplayName;
+                if (attackerClientId != OwnerClientId)
+                {
+                    attackerHealth.Kills.Value += 1;
+                    attackerHealth.Score.Value += isHeadshot ? 150 : 100;
+                }
+            }
+        }
+
+        BroadcastKillFeedRpc(killerName, DisplayName, weaponName, isHeadshot, OwnerClientId);
+
+        if (attackerHealth != null && attackerClientId != OwnerClientId && GameManager.Instance != null)
+        {
+            GameManager.Instance.CheckKillWinCondition(attackerHealth);
+        }
+
+        if (_serverRespawnCoroutine != null) StopCoroutine(_serverRespawnCoroutine);
+        _serverRespawnCoroutine = StartCoroutine(RespawnAfterDelayServerCoroutine());
+    }
+
+    private IEnumerator RespawnAfterDelayServerCoroutine()
+    {
+        yield return new WaitForSeconds(RespawnDelaySeconds);
+
+        if (!IsSpawned) yield break;
+        if (GameManager.Instance != null && GameManager.Instance.IsGameOver) yield break;
+
+        Transform spawn = LevelManager.Instance != null
+            ? LevelManager.Instance.GetBestSpawnPoint(OwnerClientId)
+            : transform;
+
+        Vector3 spawnPos = spawn != null ? spawn.position : Vector3.up;
+        Quaternion spawnRot = spawn != null ? spawn.rotation : Quaternion.identity;
+
+        Health.Value = MaxHealth;
+        IsDead.Value = false;
+        _spawnImmunityUntil = Time.time + 1.25f;
+
+        ExecuteRespawnRpc(spawnPos, spawnRot);
+        _serverRespawnCoroutine = null;
+    }
+
+    public void ResetForNewMatchServer()
+    {
+        if (!IsServer) return;
+        if (_serverRespawnCoroutine != null)
+        {
+            StopCoroutine(_serverRespawnCoroutine);
+            _serverRespawnCoroutine = null;
+        }
+
+        Kills.Value = 0;
+        Deaths.Value = 0;
+        Score.Value = 0;
+        Health.Value = MaxHealth;
+        IsDead.Value = false;
+        _spawnImmunityUntil = Time.time + 1.25f;
+
+        Transform spawn = LevelManager.Instance != null
+            ? LevelManager.Instance.GetBestSpawnPoint(OwnerClientId)
+            : transform;
+
+        Vector3 spawnPos = spawn != null ? spawn.position : Vector3.up;
+        Quaternion spawnRot = spawn != null ? spawn.rotation : Quaternion.identity;
+
+        ExecuteRespawnRpc(spawnPos, spawnRot);
+    }
+
+    [Rpc(SendTo.Everyone)]
+    private void BroadcastHitFeedbackRpc(ulong attackerClientId, bool isKill, bool isHeadshot, Vector3 hitPoint)
+    {
+        if (NetworkManager.Singleton != null && NetworkManager.Singleton.LocalClientId == attackerClientId)
+        {
+            if (EventManager.Instance != null)
+            {
+                EventManager.Instance.Raise(new HitmarkerEvent
+                {
+                    eIsKill = isKill,
+                    eIsHeadshot = isHeadshot
+                });
+            }
+        }
+        else
+        {
+            ProceduralAudio.Play3D(ProceduralAudio.HurtThud, hitPoint, 0.55f, 0.06f, 28f);
+        }
+    }
+
+    [Rpc(SendTo.Everyone)]
+    private void BroadcastKillFeedRpc(string killerName, string victimName, string weaponName, bool isHeadshot, ulong victimClientId)
+    {
+        if (EventManager.Instance != null)
+        {
+            EventManager.Instance.Raise(new KillFeedEvent
+            {
+                eKiller = killerName,
+                eVictim = victimName,
+                eWeapon = weaponName,
+                eIsHeadshot = isHeadshot
+            });
+        }
+
+        if (NetworkManager.Singleton != null && NetworkManager.Singleton.LocalClientId == victimClientId)
+        {
+            if (_localCountdownCoroutine != null) StopCoroutine(_localCountdownCoroutine);
+            _localCountdownCoroutine = StartCoroutine(LocalRespawnCountdownCoroutine(killerName));
+        }
+    }
+
+    private IEnumerator LocalRespawnCountdownCoroutine(string killerName)
+    {
+        float remaining = RespawnDelaySeconds;
+        while (remaining > 0f && IsDead.Value)
+        {
+            if (EventManager.Instance != null)
+            {
+                EventManager.Instance.Raise(new PlayerRespawnCountdownEvent
+                {
+                    eRemainingSeconds = remaining,
+                    eKillerName = killerName
+                });
+            }
+            yield return null;
+            remaining -= Time.deltaTime;
+        }
+
+        if (EventManager.Instance != null)
+        {
+            EventManager.Instance.Raise(new PlayerRespawnCountdownEvent
+            {
+                eRemainingSeconds = 0f,
+                eKillerName = string.Empty
+            });
+        }
+        _localCountdownCoroutine = null;
+    }
+
+    [Rpc(SendTo.Everyone)]
+    private void ExecuteRespawnRpc(Vector3 spawnPos, Quaternion spawnRot)
+    {
+        ApplyDeadVisualState(false);
+
+        if (IsOwner)
+        {
+            if (_localCountdownCoroutine != null)
+            {
+                StopCoroutine(_localCountdownCoroutine);
+                _localCountdownCoroutine = null;
+            }
+
+            if (EventManager.Instance != null)
+            {
+                EventManager.Instance.Raise(new PlayerRespawnCountdownEvent
+                {
+                    eRemainingSeconds = 0f,
+                    eKillerName = string.Empty
+                });
+            }
+
+            if (_playerController != null)
+            {
+                _playerController.TeleportTo(spawnPos, spawnRot);
+                _playerController.RefillLoadoutLocal();
+            }
+
+            RaiseOwnerHealthEvent(MaxHealth, false);
+            RaiseOwnerScoreEvent();
+        }
+    }
+
+    private void ApplyDeadVisualState(bool dead)
+    {
+        if (_characterController != null)
+        {
+            _characterController.enabled = !dead;
+        }
+
+        if (_playerController != null)
+        {
+            _playerController.ApplyOwnerVisibilityAndDeadState(dead);
+            return;
+        }
+
+        Renderer[] renderers = GetComponentsInChildren<Renderer>(true);
+        foreach (Renderer r in renderers)
+        {
+            if (r == null) continue;
+            r.enabled = !dead;
+        }
     }
 }
