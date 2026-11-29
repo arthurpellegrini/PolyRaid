@@ -1,149 +1,134 @@
-﻿using UnityEngine;
-using System.Collections;
+﻿using System.Collections;
 using System.Collections.Generic;
+using UnityEngine;
 
-/// <summary>
-/// Music loops manager.
-/// Gestion de boucles musicales avec Fade-In/Fade-Out entre 2 boucles
-/// </summary>
-public class MusicLoopsManager : Singleton<MusicLoopsManager> {
+public class MusicLoopsManager : Singleton<MusicLoopsManager>
+{
+    [Header("MusicLoopsManager")]
+    [SerializeField] List<AudioClip> m_Clips = new List<AudioClip>();
 
-	[Header("MusicLoopsManager")]
-	[SerializeField] List<AudioClip> m_Clips = new List<AudioClip>();
+    int m_CurrClipIndex = 0;
+    AudioSource[] m_AudioSources;
 
-	int m_CurrClipIndex=0;
-	AudioSource[]  m_AudioSources;
+    [SerializeField] float m_FadeDuration = 1f;
+    [SerializeField] bool m_ShowGui;
 
-	[SerializeField] float m_FadeDuration;
+    int m_IndexFadeIn = 0;
+    readonly float[] m_MaxVolumes = new float[2];
+    public float MusicVolumeMultiplier { get; private set; } = 1f;
 
-	[SerializeField] bool m_ShowGui;
+    protected override void Awake()
+    {
+        base.Awake();
+        m_IndexFadeIn = 0;
+        m_AudioSources = GetComponents<AudioSource>();
+        if (m_AudioSources == null || m_AudioSources.Length < 2) return;
 
-	int m_IndexFadeIn=0;
-	float[] m_MaxVolumes = new float[2] ;
+        for (int i = 0; i < 2; i++)
+        {
+            m_MaxVolumes[i] = m_AudioSources[i].volume;
+            if (m_Clips != null && i < m_Clips.Count)
+                m_AudioSources[i].clip = m_Clips[i];
+        }
+    }
 
+    public void SetMusicVolume(float normalized)
+    {
+        MusicVolumeMultiplier = Mathf.Clamp01(normalized);
+        if (m_AudioSources == null || m_AudioSources.Length < 2) return;
+        if (m_AudioSources[m_IndexFadeIn].isPlaying)
+        {
+            m_AudioSources[m_IndexFadeIn].volume = m_MaxVolumes[m_IndexFadeIn] * MusicVolumeMultiplier;
+        }
+    }
 
-	protected override void Awake()
-	{
-		base.Awake();
+    IEnumerator FadeOutAndStopAll(float delay)
+    {
+        yield return new WaitForSecondsRealtime(delay + 0.1f);
+        float duration = Mathf.Max(0.05f, m_FadeDuration);
+        float elapsedTime = 0f;
 
-		m_IndexFadeIn = 0;
+        while (elapsedTime < duration)
+        {
+            float k = elapsedTime / duration;
+            m_AudioSources[m_IndexFadeIn].volume = Mathf.Lerp(0f, m_MaxVolumes[m_IndexFadeIn] * MusicVolumeMultiplier, 1f - k);
+            m_AudioSources[1 - m_IndexFadeIn].volume = Mathf.Lerp(0f, m_MaxVolumes[1 - m_IndexFadeIn] * MusicVolumeMultiplier, 1f - k);
+            elapsedTime += Time.unscaledDeltaTime;
+            yield return null;
+        }
 
-		m_AudioSources = GetComponents<AudioSource>();
-		if (m_AudioSources.Length != 2)
-			Debug.LogError("MusicLoopsManager needs 2 AudioSource to work properly!");
+        m_AudioSources[m_IndexFadeIn].volume = 0f;
+        m_AudioSources[m_IndexFadeIn].Stop();
+        m_AudioSources[1 - m_IndexFadeIn].volume = 0f;
+        m_AudioSources[1 - m_IndexFadeIn].Stop();
+    }
 
-		for (int i = 0; i < m_AudioSources.Length; i++) 
-		{
-			m_MaxVolumes[i] = m_AudioSources[i].volume;
-			m_AudioSources[i].clip = m_Clips[i];
-		}
+    IEnumerator FadeCoroutine()
+    {
+        float duration = Mathf.Max(0.05f, m_FadeDuration);
+        float elapsedTime = 0f;
+        while (elapsedTime < duration)
+        {
+            float k = elapsedTime / duration;
+            m_AudioSources[m_IndexFadeIn].volume = Mathf.Lerp(0f, m_MaxVolumes[m_IndexFadeIn] * MusicVolumeMultiplier, k);
+            m_AudioSources[1 - m_IndexFadeIn].volume = Mathf.Lerp(0f, m_MaxVolumes[1 - m_IndexFadeIn] * MusicVolumeMultiplier, 1f - k);
+            elapsedTime += Time.unscaledDeltaTime;
+            yield return null;
+        }
 
-	}
+        m_AudioSources[m_IndexFadeIn].volume = m_MaxVolumes[m_IndexFadeIn] * MusicVolumeMultiplier;
+        m_AudioSources[1 - m_IndexFadeIn].volume = 0f;
+        m_AudioSources[1 - m_IndexFadeIn].Stop();
+    }
 
-	IEnumerator FadeOutAndStopAll(float delay)
-	{
-		yield return new WaitForSeconds(delay+.1f); // Unity bug possiblement si la durée d'attente est nulle ... on ajoute 0,1 pour que cette durée ne soit jamais véritablement nulle
-		float elapsedTime = 0;
+    public void PlayMusic(int index, bool fade = true)
+    {
+        if (m_Clips == null || m_Clips.Count == 0 || m_AudioSources == null || m_AudioSources.Length < 2) return;
+        m_CurrClipIndex = Mathf.Abs(index) % m_Clips.Count;
+        if (m_Clips[m_CurrClipIndex] == null) return;
 
-		while(elapsedTime<m_FadeDuration)
-		{
-			float k = elapsedTime/m_FadeDuration;
-			m_AudioSources[m_IndexFadeIn].volume = Mathf.Lerp(0,m_MaxVolumes[m_IndexFadeIn],1-k);			//Fade out 1st audiosource
-			m_AudioSources[1-m_IndexFadeIn].volume = Mathf.Lerp(0,m_MaxVolumes[1-m_IndexFadeIn],1-k);		//Fade out 2nd audiosource
-			elapsedTime+= Time.timeScale!=0?Time.deltaTime:1/60f;
-			yield return null;
-		}
-		m_AudioSources[m_IndexFadeIn].volume =0;
-		m_AudioSources[m_IndexFadeIn].Stop();
-		m_AudioSources[1-m_IndexFadeIn].volume = 0;
-		m_AudioSources[1-m_IndexFadeIn].Stop();
-	}
+        StopAllCoroutines();
+        if (fade)
+        {
+            m_AudioSources[1 - m_IndexFadeIn].clip = m_Clips[m_CurrClipIndex];
+            m_IndexFadeIn = 1 - m_IndexFadeIn;
+            m_AudioSources[m_IndexFadeIn].Play();
+            StartCoroutine(FadeCoroutine());
+        }
+        else
+        {
+            m_AudioSources[1 - m_IndexFadeIn].Stop();
+            m_AudioSources[m_IndexFadeIn].clip = m_Clips[m_CurrClipIndex];
+            m_AudioSources[m_IndexFadeIn].volume = m_MaxVolumes[m_IndexFadeIn] * MusicVolumeMultiplier;
+            m_AudioSources[m_IndexFadeIn].Play();
+        }
+    }
 
+    public void PlayCurrentMusic()
+    {
+        if (!FlagsManager.Instance || FlagsManager.Instance.GetFlag("SETTINGS_MUSIC", true))
+            PlayMusic(m_CurrClipIndex);
+    }
 
-	IEnumerator FadeCoroutine()
-	{
-		float elapsedTime = 0;
-		while(elapsedTime<m_FadeDuration)
-		{
-			float k = elapsedTime/m_FadeDuration;
-			m_AudioSources[m_IndexFadeIn].volume = Mathf.Lerp(0,m_MaxVolumes[m_IndexFadeIn],k);			//Fade in 1st audiosource
-			m_AudioSources[1-m_IndexFadeIn].volume = Mathf.Lerp(0,m_MaxVolumes[1-m_IndexFadeIn],1-k);	//Fade out 2nd audiosource
-			elapsedTime+= Time.timeScale != 0 ? Time.deltaTime : 1 / 60f;
-			yield return null;
-		}
-		m_AudioSources[m_IndexFadeIn].volume = Mathf.Lerp(0,m_MaxVolumes[m_IndexFadeIn],1);
-		m_AudioSources[1-m_IndexFadeIn].volume = Mathf.Lerp(0,m_MaxVolumes[1-m_IndexFadeIn],0);
-		m_AudioSources[1-m_IndexFadeIn].Stop();
-	}
-	
-	public void PlayMusic(int index,bool fade = true)
-	{
-		m_CurrClipIndex = index % m_Clips.Count;
-		if (fade)
-		{
-			m_AudioSources[1 - m_IndexFadeIn].clip = m_Clips[m_CurrClipIndex];
-			m_IndexFadeIn = 1 - m_IndexFadeIn;
-			StartCoroutine(FadeCoroutine());
+    public void PlayNextMusic()
+    {
+        if (!FlagsManager.Instance || FlagsManager.Instance.GetFlag("SETTINGS_MUSIC", true))
+            PlayMusic(m_CurrClipIndex + 1);
+    }
 
-			float currentTimeScale = Time.timeScale;
-			Time.timeScale = 1;
-			m_AudioSources[m_IndexFadeIn].Play();
-			Time.timeScale = currentTimeScale;
-		}
-	}
+    public void StopAll(float delay)
+    {
+        if (m_AudioSources == null || m_AudioSources.Length < 2) return;
+        StartCoroutine(FadeOutAndStopAll(delay));
+    }
 
-	public void PlayCurrentMusic()
-	{
-		if(!FlagsManager.Instance || FlagsManager.Instance.GetFlag("SETTINGS_MUSIC",true))
-			PlayMusic(m_CurrClipIndex);
-	}
-
-	public void PlayNextMusic()
-	{
-		if(!FlagsManager.Instance || FlagsManager.Instance.GetFlag("SETTINGS_MUSIC",true))
-			PlayMusic(m_CurrClipIndex+1);
-	}
-
-	public void StopAll(float delay)
-	{
-		Debug.Log("InGameMusicManager StopAll("+delay+")");
-		StartCoroutine(FadeOutAndStopAll(delay));
-	}
-
-	public void StopAllRightAway()
-	{
-		StopAllCoroutines();
-		m_AudioSources[m_IndexFadeIn].volume =0;
-		m_AudioSources[1-m_IndexFadeIn].volume = 0;
-		m_AudioSources[1-m_IndexFadeIn].Stop();
-		m_AudioSources[m_IndexFadeIn].Stop();
-	}
-
-	void OnGUI()
-	{
-		if(!m_ShowGui) return;
-
-		GUILayout.BeginArea(new Rect(Screen.width/2-210,10,200,Screen.height));
-
-		GUILayout.Label("MUSIC LOOPS MANAGER");
-		GUILayout.Space(20);
-		for (int i = 0; i < m_Clips.Count; i++) {
-			if(GUILayout.Button("PLAY "+m_Clips[i].name))
-				PlayMusic(i);
-		}
-		GUILayout.Space(20);
-		if(GUILayout.Button("PLAY CURRENT MUSIC"))
-			PlayCurrentMusic();
-
-		if(GUILayout.Button("PLAY NEXT MUSIC"))
-			PlayNextMusic();
-
-		if(GUILayout.Button("STOP ALL - FADEOUT"))
-			StopAll(0);
-
-		if(GUILayout.Button("STOP ALL - NO FADEOUT"))
-			StopAllRightAway();
-
-		GUILayout.EndArea();
-	}
+    public void StopAllRightAway()
+    {
+        if (m_AudioSources == null || m_AudioSources.Length < 2) return;
+        StopAllCoroutines();
+        m_AudioSources[m_IndexFadeIn].volume = 0f;
+        m_AudioSources[1 - m_IndexFadeIn].volume = 0f;
+        m_AudioSources[1 - m_IndexFadeIn].Stop();
+        m_AudioSources[m_IndexFadeIn].Stop();
+    }
 }

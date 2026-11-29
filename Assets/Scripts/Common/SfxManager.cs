@@ -1,116 +1,121 @@
-using UnityEngine;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Xml;
+using UnityEngine;
 
-[System.Serializable] public class MyAudioClip
+[System.Serializable]
+public class MyAudioClip
 {
-	public MyAudioClip(AudioClip clip,float volume)
-	{
-		this.clip = clip;
-		this.volume = volume;
-	}
+    public MyAudioClip(AudioClip clip, float volume)
+    {
+        this.clip = clip;
+        this.volume = volume;
+    }
 
-	public AudioClip clip;
-	public float volume;
+    public AudioClip clip;
+    public float volume;
 }
 
-/// <summary>
-/// Sfx manager.
-/// </summary>
-public class SfxManager : Singleton<SfxManager> {
+public class SfxManager : Singleton<SfxManager>
+{
+    [Header("SfxManager")]
+    [SerializeField] TextAsset m_SfxXmlSetup;
+    [SerializeField] string m_ResourcesFolderName;
 
-	[Header("SfxManager")]
-	[SerializeField] TextAsset m_SfxXmlSetup;
-	[SerializeField] string m_ResourcesFolderName;
+    [SerializeField] int m_NAudioSources = 8;
+    [SerializeField] GameObject m_AudioSourceModel;
 
-	[SerializeField] int m_NAudioSources = 2;
-	[SerializeField] GameObject m_AudioSourceModel;
+    [SerializeField] bool m_ShowGui;
 
-	[SerializeField] bool m_ShowGui;
+    readonly List<AudioSource> m_AudioSources = new List<AudioSource>();
+    readonly Dictionary<string, MyAudioClip> m_DicoAudioClips = new Dictionary<string, MyAudioClip>();
 
-	List<AudioSource> m_AudioSources = new List<AudioSource>();
-	Dictionary<string,MyAudioClip> m_DicoAudioClips = new Dictionary<string, MyAudioClip>();
+    AudioSource AddAudioSource()
+    {
+        GameObject newGO = m_AudioSourceModel != null
+            ? Instantiate(m_AudioSourceModel, transform, true)
+            : new GameObject("AudioSource");
+        newGO.transform.SetParent(transform, false);
+        newGO.name = "AudioSource";
 
-	AudioSource AddAudioSource()
-	{
-		GameObject newGO = Instantiate(m_AudioSourceModel, transform, true);
-		newGO.name = "AudioSource";
+        AudioSource audioSource = newGO.GetComponent<AudioSource>();
+        if (audioSource == null) audioSource = newGO.AddComponent<AudioSource>();
+        m_AudioSources.Add(audioSource);
 
-		AudioSource audioSource = newGO.GetComponent<AudioSource>();
-		m_AudioSources.Add(audioSource);
-		
-		audioSource.loop = false;
-		audioSource.playOnAwake = false;
-		audioSource.spatialBlend = 1;
+        audioSource.loop = false;
+        audioSource.playOnAwake = false;
+        audioSource.spatialBlend = 1f;
 
-		return audioSource;
-	}
-	
-	void Start () {
+        return audioSource;
+    }
 
-		XmlDocument xmlDoc = new XmlDocument();
-		xmlDoc.LoadXml(m_SfxXmlSetup.text);
+    void Start()
+    {
+        if (m_SfxXmlSetup != null && !string.IsNullOrEmpty(m_SfxXmlSetup.text))
+        {
+            XmlDocument xmlDoc = new XmlDocument();
+            xmlDoc.LoadXml(m_SfxXmlSetup.text);
 
-		foreach(XmlNode node in xmlDoc.GetElementsByTagName("SFX"))
-		{
-			if(node.NodeType!= XmlNodeType.Comment)
+            foreach (XmlNode node in xmlDoc.GetElementsByTagName("SFX"))
+            {
+                if (node.NodeType == XmlNodeType.Comment || node.Attributes == null) continue;
+                string clipName = node.Attributes["name"]?.Value;
+                string volStr = node.Attributes["volume"]?.Value;
+                if (string.IsNullOrEmpty(clipName)) continue;
 
-				if (node.Attributes != null)
-					m_DicoAudioClips.Add(
-						node.Attributes["name"].Value,
-						new MyAudioClip(
-							(AudioClip)Resources.Load(m_ResourcesFolderName + "/" + node.Attributes["name"].Value,
-								typeof(AudioClip)),
-							float.Parse(node.Attributes["volume"].Value)));
-		}
+                float volume = 1f;
+                if (!string.IsNullOrEmpty(volStr))
+                {
+                    float.TryParse(volStr, NumberStyles.Float, CultureInfo.InvariantCulture, out volume);
+                }
 
-		m_AudioSources.Add(m_AudioSourceModel.GetComponent<AudioSource>());
-		for (int i = 0; i < m_NAudioSources-1; i++) 
-			AddAudioSource();
-	}
+                AudioClip loaded = Resources.Load<AudioClip>(m_ResourcesFolderName + "/" + clipName);
+                if (loaded != null && !m_DicoAudioClips.ContainsKey(clipName))
+                {
+                    m_DicoAudioClips.Add(clipName, new MyAudioClip(loaded, volume));
+                }
+            }
+        }
 
-	public void PlaySfx3D(string sfxName,Vector3 pos)
-	{
-		PlaySfx(sfxName,  pos);
-	}
+        if (m_AudioSourceModel != null)
+        {
+            AudioSource baseSrc = m_AudioSourceModel.GetComponent<AudioSource>();
+            if (baseSrc != null) m_AudioSources.Add(baseSrc);
+        }
 
-	public void PlaySfx2D(string sfxName)
-	{
-		PlaySfx3D(sfxName, Camera.main.transform.position);
-	}
+        int targetCount = Mathf.Max(8, m_NAudioSources);
+        while (m_AudioSources.Count < targetCount)
+        {
+            AddAudioSource();
+        }
+    }
 
-	void PlaySfx(string sfxName, Vector3 pos)
-	{
-		if(FlagsManager.Instance && !FlagsManager.Instance.GetFlag("SETTINGS_SFX",true))
-			return;
+    public void PlaySfx3D(string sfxName, Vector3 pos)
+    {
+        PlaySfx(sfxName, pos);
+    }
 
-		MyAudioClip audioClip;
-		if(!m_DicoAudioClips.TryGetValue(sfxName,out audioClip))
-		{
-			Debug.LogError("SFX, no audio clip with name: "+sfxName);
-			return;
-		}
+    public void PlaySfx2D(string sfxName)
+    {
+        Camera cam = Camera.main;
+        PlaySfx3D(sfxName, cam != null ? cam.transform.position : Vector3.zero);
+    }
 
-		AudioSource audioSource = m_AudioSources.Find(item=>!item.isPlaying);
-		if (audioSource)
-		{
-			audioSource.transform.position = pos;
-			audioSource.PlayOneShot(audioClip.clip, audioClip.volume);
-		}
-	}
+    void PlaySfx(string sfxName, Vector3 pos)
+    {
+        if (FlagsManager.Instance && !FlagsManager.Instance.GetFlag("SETTINGS_SFX", true))
+            return;
 
-	void OnGUI()
-	{
-		if(!m_ShowGui) return;
+        if (!m_DicoAudioClips.TryGetValue(sfxName, out MyAudioClip audioClip) || audioClip.clip == null)
+            return;
 
+        AudioSource audioSource = m_AudioSources.Find(item => item != null && !item.isPlaying);
+        if (audioSource == null) audioSource = AddAudioSource();
 
-		GUILayout.BeginArea(new Rect(Screen.width*.5f+10,10,200,Screen.height));
-		GUILayout.Label("SFX MANAGER");
-		GUILayout.Space(20);
-		foreach (var item in m_DicoAudioClips) {
-			if(GUILayout.Button("PLAY "+item.Key))
-				PlaySfx2D(item.Key);
-		}
-		GUILayout.EndArea();
-	}
+        if (audioSource != null)
+        {
+            audioSource.transform.position = pos;
+            audioSource.PlayOneShot(audioClip.clip, audioClip.volume * ProceduralAudio.MasterSfxVolume);
+        }
+    }
 }

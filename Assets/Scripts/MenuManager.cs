@@ -1,14 +1,17 @@
 ﻿using System.Collections;
 using System.Collections.Generic;
-using System.Xml.Schema;
-using UnityEngine;
-using UnityEngine.InputSystem;
 using SDD.Events;
 using TMPro;
+using UnityEngine;
+using UnityEngine.InputSystem;
 using UnityEngine.UI;
 
 public class MenuManager : Manager<MenuManager>
 {
+    public const string PrefPlayerName = "POLYRAID_PLAYER_NAME";
+    public const string PrefMouseSens = "POLYRAID_MOUSE_SENS";
+    public const string PrefMasterVol = "POLYRAID_MASTER_VOL";
+
     [Header("MenuManager")]
     [SerializeField] private GameObject mainMenuGo;
     [SerializeField] private GameObject creditsMenuGo;
@@ -17,50 +20,121 @@ public class MenuManager : Manager<MenuManager>
     [SerializeField] private GameObject gameErrorMenuGo;
     [SerializeField] private GameObject hudGo;
     private List<GameObject> allPanels;
-    
+
     [Header("MainMenu")]
     [SerializeField] private Button _tmpCreateButton;
     [SerializeField] private Button _tmpJoinButton;
     [SerializeField] private TMP_InputField _tmpInputMapId;
-    public int GetInputMapId()
-    {
-        int parsedValue;
-        int.TryParse(_tmpInputMapId.text, out parsedValue);
-        return parsedValue;
-    }
     [SerializeField] private TMP_InputField _tmpInputSessionId;
-    public string GetInputSessionId() => _tmpInputSessionId.text;    
-    
+
     [Header("ErrorMenu")]
     [SerializeField] private TMP_Text _tmpErrorTitle;
     [SerializeField] private TMP_Text _tmpErrorDescription;
-    
-    #region Manager implementation
+
+    private GameObject _activePanel;
+    private readonly List<Image> _mapPillBackgrounds = new List<Image>();
+    private TMP_InputField _playerNameInput;
+    private TMP_Text _sensValueText;
+    private TMP_Text _volValueText;
+    private TMP_Text _pauseSessionText;
+
+    public string PlayerDisplayName { get; private set; } = "Agent";
+    public float MouseSensitivity { get; private set; } = 0.16f;
+    public float MasterVolume { get; private set; } = 0.85f;
+
+    public int GetInputMapId()
+    {
+        if (_tmpInputMapId != null && int.TryParse(_tmpInputMapId.text, out int parsedValue) && parsedValue >= 1 && parsedValue <= 4)
+        {
+            return parsedValue;
+        }
+        return 4;
+    }
+
+    public string GetInputSessionId()
+    {
+        return _tmpInputSessionId != null && _tmpInputSessionId.text != null
+            ? _tmpInputSessionId.text.Trim().ToUpperInvariant()
+            : string.Empty;
+    }
+
     protected override IEnumerator InitCoroutine()
     {
+        LoadUserPreferences();
+        EnsureDefaultMapSelection();
+        BuildMainMenuTacticalDock();
+        BuildPauseTacticalDock();
+        CheckInputFieldsToSetButtonsInteractable();
         yield break;
     }
-    #endregion
 
-    #region Monobehaviour lifecycle
     protected override void Awake()
     {
         base.Awake();
         RegisterPanels();
-        _tmpJoinButton.interactable = false;
-        _tmpCreateButton.interactable = false;
+        LoadUserPreferences();
     }
 
     private void Update()
     {
-        if (Keyboard.current.escapeKey.wasPressedThisFrame)
+        if (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame)
         {
-            if (GameManager.Instance.IsPlaying) EscapeButtonHasBeenClicked();
+            if (GameManager.Instance != null && (GameManager.Instance.IsPlaying || GameManager.Instance.IsPaused))
+            {
+                EscapeButtonHasBeenClicked();
+            }
+        }
+
+        if (_pauseSessionText != null && pausedMenuGo != null && pausedMenuGo.activeSelf && GameManager.Instance != null)
+        {
+            string code = string.IsNullOrEmpty(GameManager.Instance.CurrentJoinCode) ? "---" : GameManager.Instance.CurrentJoinCode;
+            _pauseSessionText.text = $"SESSION : #{code}";
         }
     }
-    #endregion
 
-    #region Panel Methods
+    private void OnApplicationFocus(bool hasFocus)
+    {
+        if (!hasFocus)
+        {
+            ApplyCursorState(false);
+        }
+        else
+        {
+            ApplyCursorState(_activePanel == hudGo && GameManager.Instance != null && GameManager.Instance.IsPlaying);
+        }
+    }
+
+    private void LoadUserPreferences()
+    {
+        string defaultName = $"Agent_{Random.Range(10, 99)}";
+        PlayerDisplayName = PlayerPrefs.GetString(PrefPlayerName, defaultName);
+        if (string.IsNullOrWhiteSpace(PlayerDisplayName)) PlayerDisplayName = defaultName;
+
+        MouseSensitivity = Mathf.Clamp(PlayerPrefs.GetFloat(PrefMouseSens, 0.16f), 0.04f, 0.60f);
+        MasterVolume = Mathf.Clamp01(PlayerPrefs.GetFloat(PrefMasterVol, 0.85f));
+        ApplyAudioVolume();
+    }
+
+    private void ApplyAudioVolume()
+    {
+        ProceduralAudio.MasterSfxVolume = MasterVolume;
+        if (MusicLoopsManager.Instance != null)
+        {
+            MusicLoopsManager.Instance.SetMusicVolume(MasterVolume);
+        }
+    }
+
+    private void EnsureDefaultMapSelection()
+    {
+        if (_tmpInputMapId != null)
+        {
+            if (!int.TryParse(_tmpInputMapId.text, out int id) || id < 1 || id > 4)
+            {
+                _tmpInputMapId.text = "4";
+            }
+        }
+    }
+
     private void RegisterPanels()
     {
         allPanels = new List<GameObject>
@@ -76,41 +150,324 @@ public class MenuManager : Manager<MenuManager>
 
     private void OpenPanel(GameObject panel)
     {
-        foreach (var item in allPanels)
+        _activePanel = panel;
+        if (allPanels == null || allPanels.Count == 0) RegisterPanels();
+
+        foreach (GameObject item in allPanels)
         {
-            if (item)
+            if (item != null)
             {
                 item.SetActive(item == panel);
             }
         }
-    }
-    #endregion
 
-    #region UI OnClick Events
+        bool shouldLockCursor = panel == hudGo;
+        ApplyCursorState(shouldLockCursor);
+        CheckInputFieldsToSetButtonsInteractable();
+        RefreshMapPillHighlights();
+    }
+
+    public static void ApplyCursorState(bool lockCursor)
+    {
+        if (lockCursor)
+        {
+            Cursor.lockState = CursorLockMode.None;
+            Cursor.lockState = CursorLockMode.Locked;
+            Cursor.visible = false;
+        }
+        else
+        {
+            Cursor.lockState = CursorLockMode.None;
+            Cursor.visible = true;
+        }
+    }
+
+    #region UI OnClick Events (including legacy scene bindings)
     public void MainMenuButtonHasBeenClicked() { EventManager.Instance.Raise(new MainMenuButtonClickedEvent()); }
     public void CreditsButtonHasBeenClicked() { EventManager.Instance.Raise(new CreditsButtonClickedEvent()); }
-    public void CreateSessionButtonHasBeenClicked() { EventManager.Instance.Raise(new CreateSessionButtonClickedEvent()); }
-    public void JoinSessionButtonHasBeenClicked() { EventManager.Instance.Raise(new JoinSessionButtonClickedEvent()); }
+    public void CreateSessionButtonHasBeenClicked() { EventManager.Instance.Raise(new CreateSessionButtonClickedEvent { eUseLocalOffline = false }); }
+    public void JoinSessionButtonHasBeenClicked() { EventManager.Instance.Raise(new JoinSessionButtonClickedEvent { eUseLocalOffline = false }); }
+    public void CreateLocalSessionClicked() { EventManager.Instance.Raise(new CreateSessionButtonClickedEvent { eUseLocalOffline = true }); }
+    public void JoinLocalSessionClicked() { EventManager.Instance.Raise(new JoinSessionButtonClickedEvent { eUseLocalOffline = true }); }
     public void ResumeButtonHasBeenClicked() { EventManager.Instance.Raise(new ResumeButtonClickedEvent()); }
     public void EscapeButtonHasBeenClicked() { EventManager.Instance.Raise(new EscapeButtonClickedEvent()); }
     public void QuitButtonHasBeenClicked() { EventManager.Instance.Raise(new QuitButtonClickedEvent()); }
-    public void OnMapIDValueChanged(string code) { CheckInputFieldsToSetButtonsInteractable(); }
-    public void OnCodeSessionValueChanged(string code) { CheckInputFieldsToSetButtonsInteractable(); }
+
+    // Legacy Main.unity persistent OnClick bindings kept cleanly wired
+    public void PlayButtonHasBeenClicked() { CreateSessionButtonHasBeenClicked(); }
+    public void RespawnButtonHasBeenClicked() { ResumeButtonHasBeenClicked(); }
+
+    public void OnMapIDValueChanged(string code)
+    {
+        CheckInputFieldsToSetButtonsInteractable();
+        RefreshMapPillHighlights();
+    }
+
+    public void OnCodeSessionValueChanged(string code)
+    {
+        CheckInputFieldsToSetButtonsInteractable();
+    }
+
+    public void SelectMapPreset(int mapId1Based)
+    {
+        int clamped = Mathf.Clamp(mapId1Based, 1, 4);
+        if (_tmpInputMapId != null)
+        {
+            _tmpInputMapId.text = clamped.ToString();
+        }
+        CheckInputFieldsToSetButtonsInteractable();
+        RefreshMapPillHighlights();
+    }
 
     private void CheckInputFieldsToSetButtonsInteractable()
     {
         int mapId = GetInputMapId();
-        if (mapId > 0 && mapId <= 4) 
+        if (_tmpCreateButton != null)
         {
-            _tmpCreateButton.interactable = true;
-            _tmpJoinButton.interactable = GetInputSessionId().Length == 6; // Solve Length Issues
+            _tmpCreateButton.interactable = mapId >= 1 && mapId <= 4;
         }
-        else
+
+        if (_tmpJoinButton != null)
         {
-            _tmpCreateButton.interactable = _tmpJoinButton.interactable = false;
+            string sessionCode = GetInputSessionId();
+            _tmpJoinButton.interactable = sessionCode.Length == 6;
         }
     }
-    
+    #endregion
+
+    #region Tactical Runtime UI Docks
+    private void BuildMainMenuTacticalDock()
+    {
+        if (mainMenuGo == null || mainMenuGo.transform.Find("TacticalDock_MainMenu") != null) return;
+
+        TMP_FontAsset font = FindSharedFont();
+        RectTransform dock = CreatePanelRect("TacticalDock_MainMenu", mainMenuGo.transform,
+            new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f),
+            new Vector2(0f, 16f), new Vector2(920f, 108f), Palette.SlateDark);
+
+        // Top accent stripe
+        CreatePanelRect("AccentLine", dock,
+            new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f),
+            Vector2.zero, new Vector2(0f, 3f), Palette.AccentCyan);
+
+        // Row 1: Pseudo + Quick Local Mode buttons
+        CreateLabel("PseudoLabel", dock, font, "PSEUDO :", 14, Palette.MutedText,
+            new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f),
+            new Vector2(18f, -14f), new Vector2(85f, 32f), TextAlignmentOptions.Left);
+
+        _playerNameInput = CreateCompactInputField("PseudoInput", dock, font, PlayerDisplayName,
+            new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f),
+            new Vector2(102f, -14f), new Vector2(185f, 32f));
+        _playerNameInput.characterLimit = 16;
+        _playerNameInput.onValueChanged.AddListener(val =>
+        {
+            string trimmed = string.IsNullOrWhiteSpace(val) ? "Agent" : val.Trim();
+            PlayerDisplayName = trimmed.Length > 16 ? trimmed.Substring(0, 16) : trimmed;
+            PlayerPrefs.SetString(PrefPlayerName, PlayerDisplayName);
+        });
+
+        CreateLabel("ModeBadge", dock, font, "MODE : DEATHMATCH FFA (15 KILLS · 3:00)", 13, Palette.CombatAmber,
+            new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f),
+            new Vector2(304f, -14f), new Vector2(300f, 32f), TextAlignmentOptions.Left);
+
+        CreateActionButton("BtnHostLocal", dock, font, "HÉBERGER LOCAL", Palette.AccentCyan, Palette.SlateDark,
+            new Vector2(1f, 1f), new Vector2(-168f, -14f), new Vector2(148f, 32f), CreateLocalSessionClicked);
+
+        CreateActionButton("BtnJoinLocal", dock, font, "REJOINDRE LOCAL", Palette.SurfacePanel, Palette.NeutralLight,
+            new Vector2(1f, 1f), new Vector2(-14f, -14f), new Vector2(146f, 32f), JoinLocalSessionClicked);
+
+        // Row 2: Visual Map Selector Pills (1..4)
+        CreateLabel("MapSelectLabel", dock, font, "ARÈNE :", 14, Palette.MutedText,
+            new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f),
+            new Vector2(18f, 14f), new Vector2(80f, 34f), TextAlignmentOptions.Left);
+
+        _mapPillBackgrounds.Clear();
+        float startX = 102f;
+        float pillW = 194f;
+        float gap = 8f;
+        for (int i = 0; i < LevelManager.MapDisplayNames.Length; i++)
+        {
+            int mapId1Based = i + 1;
+            Button btn = CreateActionButton($"MapPill_{mapId1Based}", dock, font,
+                LevelManager.MapDisplayNames[i], Palette.SurfacePanel, Palette.NeutralLight,
+                new Vector2(0f, 0f), new Vector2(startX + i * (pillW + gap), 14f), new Vector2(pillW, 34f),
+                () => SelectMapPreset(mapId1Based));
+            _mapPillBackgrounds.Add(btn.GetComponent<Image>());
+        }
+
+        RefreshMapPillHighlights();
+    }
+
+    private void BuildPauseTacticalDock()
+    {
+        if (pausedMenuGo == null || pausedMenuGo.transform.Find("TacticalDock_Pause") != null) return;
+
+        TMP_FontAsset font = FindSharedFont();
+        RectTransform dock = CreatePanelRect("TacticalDock_Pause", pausedMenuGo.transform,
+            new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f),
+            new Vector2(0f, 20f), new Vector2(820f, 64f), Palette.SlateDark);
+
+        CreatePanelRect("AccentLine", dock,
+            new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f),
+            Vector2.zero, new Vector2(0f, 3f), Palette.AccentCyan);
+
+        _pauseSessionText = CreateLabel("PauseSessionCode", dock, font, "SESSION : #---", 15, Palette.AccentCyan,
+            new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f),
+            new Vector2(18f, 0f), new Vector2(175f, 36f), TextAlignmentOptions.Left);
+
+        CreateActionButton("BtnCopySession", dock, font, "COPIER CODE", Palette.SurfacePanel, Palette.NeutralLight,
+            new Vector2(0f, 0.5f), new Vector2(196f, 0f), new Vector2(124f, 34f), () =>
+            {
+                if (GameManager.Instance != null && !string.IsNullOrEmpty(GameManager.Instance.CurrentJoinCode))
+                {
+                    GUIUtility.systemCopyBuffer = GameManager.Instance.CurrentJoinCode;
+                }
+            });
+
+        // Sensitivity stepper
+        CreateActionButton("BtnSensMinus", dock, font, "-", Palette.SurfacePanel, Palette.NeutralLight,
+            new Vector2(0f, 0.5f), new Vector2(345f, 0f), new Vector2(32f, 34f), () => AdjustSensitivity(-0.02f));
+
+        _sensValueText = CreateLabel("SensLabel", dock, font, $"SENS : {MouseSensitivity:0.00}", 14, Palette.NeutralLight,
+            new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f),
+            new Vector2(382f, 0f), new Vector2(120f, 34f), TextAlignmentOptions.Center);
+
+        CreateActionButton("BtnSensPlus", dock, font, "+", Palette.SurfacePanel, Palette.NeutralLight,
+            new Vector2(0f, 0.5f), new Vector2(506f, 0f), new Vector2(32f, 34f), () => AdjustSensitivity(0.02f));
+
+        // Volume stepper
+        CreateActionButton("BtnVolMinus", dock, font, "-", Palette.SurfacePanel, Palette.NeutralLight,
+            new Vector2(0f, 0.5f), new Vector2(564f, 0f), new Vector2(32f, 34f), () => AdjustVolume(-0.1f));
+
+        _volValueText = CreateLabel("VolLabel", dock, font, $"VOL : {Mathf.RoundToInt(MasterVolume * 100f)}%", 14, Palette.NeutralLight,
+            new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f),
+            new Vector2(600f, 0f), new Vector2(120f, 34f), TextAlignmentOptions.Center);
+
+        CreateActionButton("BtnVolPlus", dock, font, "+", Palette.SurfacePanel, Palette.NeutralLight,
+            new Vector2(0f, 0.5f), new Vector2(724f, 0f), new Vector2(32f, 34f), () => AdjustVolume(0.1f));
+    }
+
+    private void AdjustSensitivity(float delta)
+    {
+        MouseSensitivity = Mathf.Clamp(Mathf.Round((MouseSensitivity + delta) * 100f) / 100f, 0.04f, 0.60f);
+        PlayerPrefs.SetFloat(PrefMouseSens, MouseSensitivity);
+        if (_sensValueText != null) _sensValueText.text = $"SENS : {MouseSensitivity:0.00}";
+    }
+
+    private void AdjustVolume(float delta)
+    {
+        MasterVolume = Mathf.Clamp01(Mathf.Round((MasterVolume + delta) * 10f) / 10f);
+        PlayerPrefs.SetFloat(PrefMasterVol, MasterVolume);
+        ApplyAudioVolume();
+        if (_volValueText != null) _volValueText.text = $"VOL : {Mathf.RoundToInt(MasterVolume * 100f)}%";
+    }
+
+    private void RefreshMapPillHighlights()
+    {
+        int selectedIdx = Mathf.Clamp(GetInputMapId() - 1, 0, 3);
+        for (int i = 0; i < _mapPillBackgrounds.Count; i++)
+        {
+            Image bg = _mapPillBackgrounds[i];
+            if (bg == null) continue;
+            bool active = i == selectedIdx;
+            bg.color = active ? Palette.AccentCyan : Palette.SurfacePanel;
+            TMP_Text label = bg.GetComponentInChildren<TMP_Text>();
+            if (label != null) label.color = active ? Palette.SlateDark : Palette.NeutralLight;
+        }
+    }
+
+    private TMP_FontAsset FindSharedFont()
+    {
+        if (_tmpErrorTitle != null && _tmpErrorTitle.font != null) return _tmpErrorTitle.font;
+        TMP_Text anyTmp = GetComponentInChildren<TMP_Text>(true);
+        return anyTmp != null ? anyTmp.font : TMP_Settings.defaultFontAsset;
+    }
+
+    private static RectTransform CreatePanelRect(string name, Transform parent,
+        Vector2 anchorMin, Vector2 anchorMax, Vector2 pivot, Vector2 anchoredPos, Vector2 sizeDelta, Color bgColor)
+    {
+        GameObject go = new GameObject(name, typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+        go.transform.SetParent(parent, false);
+        RectTransform rt = go.GetComponent<RectTransform>();
+        rt.anchorMin = anchorMin;
+        rt.anchorMax = anchorMax;
+        rt.pivot = pivot;
+        rt.anchoredPosition = anchoredPos;
+        rt.sizeDelta = sizeDelta;
+        Image img = go.GetComponent<Image>();
+        img.color = bgColor;
+        return rt;
+    }
+
+    private static TMP_Text CreateLabel(string name, Transform parent, TMP_FontAsset font, string text,
+        float fontSize, Color color, Vector2 anchorMin, Vector2 anchorMax, Vector2 pivot,
+        Vector2 anchoredPos, Vector2 sizeDelta, TextAlignmentOptions align)
+    {
+        GameObject go = new GameObject(name, typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
+        go.transform.SetParent(parent, false);
+        RectTransform rt = go.GetComponent<RectTransform>();
+        rt.anchorMin = anchorMin;
+        rt.anchorMax = anchorMax;
+        rt.pivot = pivot;
+        rt.anchoredPosition = anchoredPos;
+        rt.sizeDelta = sizeDelta;
+
+        TextMeshProUGUI tmp = go.GetComponent<TextMeshProUGUI>();
+        if (font != null) tmp.font = font;
+        tmp.text = text;
+        tmp.fontSize = fontSize;
+        tmp.fontStyle = FontStyles.Bold;
+        tmp.color = color;
+        tmp.alignment = align;
+        tmp.textWrappingMode = TextWrappingModes.NoWrap;
+        tmp.overflowMode = TextOverflowModes.Ellipsis;
+        tmp.raycastTarget = false;
+        return tmp;
+    }
+
+    private static Button CreateActionButton(string name, Transform parent, TMP_FontAsset font, string caption,
+        Color bgColor, Color textColor, Vector2 anchorAndPivot, Vector2 anchoredPos, Vector2 sizeDelta,
+        UnityEngine.Events.UnityAction onClick)
+    {
+        RectTransform rt = CreatePanelRect(name, parent, anchorAndPivot, anchorAndPivot, anchorAndPivot, anchoredPos, sizeDelta, bgColor);
+        Button btn = rt.gameObject.AddComponent<Button>();
+        ColorBlock cb = btn.colors;
+        cb.normalColor = Color.white;
+        cb.highlightedColor = new Color(1f, 1f, 1f, 0.90f);
+        cb.pressedColor = new Color(0.82f, 0.88f, 0.95f, 1f);
+        btn.colors = cb;
+        btn.targetGraphic = rt.GetComponent<Image>();
+        if (onClick != null) btn.onClick.AddListener(onClick);
+
+        CreateLabel("Text", rt, font, caption, 13f, textColor,
+            Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, Vector2.zero, TextAlignmentOptions.Center);
+
+        return btn;
+    }
+
+    private static TMP_InputField CreateCompactInputField(string name, Transform parent, TMP_FontAsset font,
+        string initialValue, Vector2 anchorMin, Vector2 anchorMax, Vector2 pivot, Vector2 anchoredPos, Vector2 sizeDelta)
+    {
+        RectTransform root = CreatePanelRect(name, parent, anchorMin, anchorMax, pivot, anchoredPos, sizeDelta, Palette.SurfacePanel);
+
+        GameObject viewportGo = new GameObject("Text Area", typeof(RectTransform), typeof(RectMask2D));
+        viewportGo.transform.SetParent(root, false);
+        RectTransform vpRt = viewportGo.GetComponent<RectTransform>();
+        vpRt.anchorMin = Vector2.zero;
+        vpRt.anchorMax = Vector2.one;
+        vpRt.offsetMin = new Vector2(10f, 4f);
+        vpRt.offsetMax = new Vector2(-10f, -4f);
+
+        TMP_Text textComp = CreateLabel("Text", vpRt, font, initialValue, 14f, Palette.AccentCyan,
+            Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, Vector2.zero, TextAlignmentOptions.Left);
+
+        TMP_InputField input = root.gameObject.AddComponent<TMP_InputField>();
+        input.textViewport = vpRt;
+        input.textComponent = textComp;
+        input.targetGraphic = root.GetComponent<Image>();
+        input.text = initialValue;
+        return input;
+    }
     #endregion
 
     #region Callbacks to GameManager events
@@ -123,8 +480,8 @@ public class MenuManager : Manager<MenuManager>
     protected override void GameOver(GameOverEvent e) { OpenPanel(gameOverMenuGo); }
     protected override void GameError(GameErrorEvent e)
     {
-        _tmpErrorTitle.text = e.eErrorTitle;
-        _tmpErrorDescription.text = e.eErrorDescription;
+        if (_tmpErrorTitle != null) _tmpErrorTitle.text = e.eErrorTitle;
+        if (_tmpErrorDescription != null) _tmpErrorDescription.text = e.eErrorDescription;
         OpenPanel(gameErrorMenuGo);
     }
     #endregion
