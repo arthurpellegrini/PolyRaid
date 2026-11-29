@@ -67,14 +67,14 @@ public class CustomTimer : MonoBehaviour {
 
 	private void Awake()
 	{
-		if(dicoCustomTimers==null)
+		if (dicoCustomTimers == null)
 		{
 			dicoCustomTimers = new Dictionary<string, CustomTimer>();
-			CustomTimer[] customTimers = GameObject.FindObjectsOfType<CustomTimer>();
-			foreach (var item in customTimers)
-			{
-				dicoCustomTimers.Add(item.name, item);
-			}
+		}
+		CustomTimer[] customTimers = FindObjectsByType<CustomTimer>();
+		foreach (var item in customTimers)
+		{
+			if (item != null) dicoCustomTimers[item.name] = item;
 		}
 	}
 
