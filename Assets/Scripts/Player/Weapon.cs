@@ -393,7 +393,7 @@ public class Weapon : MonoBehaviour
                 int finalDamage = isHeadshot ? _currentSpec.Damage * 2 : _currentSpec.Damage;
 
                 ulong attackerId = NetworkManager.Singleton != null ? NetworkManager.Singleton.LocalClientId : ulong.MaxValue;
-                victimHealth.DealDamageServerRpc(finalDamage, attackerId, _currentSpec.ShortFeedName, isHeadshot);
+                victimHealth.DealDamageRpc(finalDamage, attackerId, _currentSpec.ShortFeedName, isHeadshot);
             }
             else
             {
@@ -410,7 +410,7 @@ public class Weapon : MonoBehaviour
         // Notify server so remote players see & hear the shot
         if (_ownerController != null)
         {
-            _ownerController.ReportWeaponShotServerRpc(tracerEnd, (int)_activeWeapon);
+            _ownerController.ReportWeaponShotRpc(tracerEnd, (int)_activeWeapon);
         }
 
         if (_magAmmo[_activeWeapon] == 0 && _reserveAmmo[_activeWeapon] > 0)

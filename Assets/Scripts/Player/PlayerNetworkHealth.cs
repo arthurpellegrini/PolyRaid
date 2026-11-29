@@ -129,14 +129,8 @@ public class PlayerNetworkHealth : NetworkBehaviour
         });
     }
 
-    // Legacy compatibility wrapper
-    public void UpdateHealthServerRpc(int damage, ulong clientId)
-    {
-        DealDamageServerRpc(damage, ulong.MaxValue, "M4", false);
-    }
-
     [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)]
-    public void DealDamageServerRpc(int damage, ulong attackerClientId, string weaponName, bool isHeadshot)
+    public void DealDamageRpc(int damage, ulong attackerClientId, string weaponName, bool isHeadshot)
     {
         ApplyDamageServer(damage, attackerClientId, weaponName, isHeadshot, transform.position + Vector3.up * 1.2f);
     }

@@ -481,7 +481,7 @@ namespace Player
 
                 Vector3 throwOrigin = _fpsCameraPivot.position + _fpsCameraPivot.forward * 0.65f + Vector3.down * 0.08f;
                 Vector3 throwVel = _fpsCameraPivot.forward * 16.5f + Vector3.up * 3.4f;
-                ThrowGrenadeServerRpc(throwOrigin, throwVel);
+                ThrowGrenadeRpc(throwOrigin, throwVel);
             }
         }
 
@@ -608,7 +608,7 @@ namespace Player
 
         #region Combat VFX & Grenade Replication RPCs
         [Rpc(SendTo.Server)]
-        public void ReportWeaponShotServerRpc(Vector3 endPoint, int weaponType)
+        public void ReportWeaponShotRpc(Vector3 endPoint, int weaponType)
         {
             BroadcastWeaponShotRpc(endPoint, weaponType);
         }
@@ -621,7 +621,7 @@ namespace Player
         }
 
         [Rpc(SendTo.Server)]
-        private void ThrowGrenadeServerRpc(Vector3 origin, Vector3 velocity)
+        private void ThrowGrenadeRpc(Vector3 origin, Vector3 velocity)
         {
             if (_networkHealth != null && _networkHealth.IsPlayerDead) return;
             SpawnThrownGrenadeRpc(origin, velocity, OwnerClientId);
