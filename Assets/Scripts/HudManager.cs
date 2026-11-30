@@ -292,8 +292,8 @@ public class HudManager : Manager<HudManager>
             new Vector2(0.5f, 0f), new Vector2(0f, 36f), new Vector2(360f, 24f), TextAlignmentOptions.Center);
 
         CreateOverlayText("ControlsStrip", overlayRt, font,
-            "[1] M4   [2] M19   [Clic Droit] Viser   [R] Recharger   [G] Grenade   [C] Accroupi   [Tab] Scores",
-            12f, Palette.MutedText, new Vector2(0.5f, 0f), new Vector2(0f, 14f), new Vector2(780f, 22f), TextAlignmentOptions.Center);
+            "[ZQSD / Flèches] Bouger   [1/2/Molette] Arme   [Clic Droit] Viser   [R] Recharger   [G] Grenade   [C/Ctrl] Accroupi   [Tab] Scores",
+            12f, Palette.MutedText, new Vector2(0.5f, 0f), new Vector2(0f, 14f), new Vector2(880f, 22f), TextAlignmentOptions.Center);
 
         // 5. Top-Right Killfeed stack
         GameObject kfGo = new GameObject("KillFeedContainer", typeof(RectTransform), typeof(VerticalLayoutGroup));
@@ -620,7 +620,7 @@ public class HudManager : Manager<HudManager>
         tmp.alignment = align;
         tmp.richText = true;
         tmp.textWrappingMode = TextWrappingModes.NoWrap;
-        tmp.overflowMode = TextOverflowModes.Ellipsis;
+        tmp.overflowMode = TextOverflowModes.Truncate;
         tmp.raycastTarget = false;
         return tmp;
     }

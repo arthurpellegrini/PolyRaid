@@ -9,7 +9,8 @@ using UnityEngine.UI;
 public class MenuManager : Manager<MenuManager>
 {
     public const string PrefPlayerName = "POLYRAID_PLAYER_NAME";
-    public const string PrefMouseSens = "POLYRAID_MOUSE_SENS";
+    public const string PrefMouseSens = "POLYRAID_SENS_MULT";
+    public const string PrefInvertY = "POLYRAID_INVERT_Y";
     public const string PrefMasterVol = "POLYRAID_MASTER_VOL";
 
     [Header("MenuManager")]
@@ -35,11 +36,15 @@ public class MenuManager : Manager<MenuManager>
     private readonly List<Image> _mapPillBackgrounds = new List<Image>();
     private TMP_InputField _playerNameInput;
     private TMP_Text _sensValueText;
+    private TMP_Text _invertYButtonText;
     private TMP_Text _volValueText;
     private TMP_Text _pauseSessionText;
 
     public string PlayerDisplayName { get; private set; } = "Agent";
-    public float MouseSensitivity { get; private set; } = 0.16f;
+    /// <summary>Degrees per raw mouse pixel (0.15f = 100% standard FPS sensitivity).</summary>
+    public float MouseSensitivity => 0.15f * SensitivityMultiplier;
+    public float SensitivityMultiplier { get; private set; } = 1.0f;
+    public bool InvertMouseY { get; private set; } = false;
     public float MasterVolume { get; private set; } = 0.85f;
 
     public int GetInputMapId()
@@ -110,7 +115,8 @@ public class MenuManager : Manager<MenuManager>
         PlayerDisplayName = PlayerPrefs.GetString(PrefPlayerName, defaultName);
         if (string.IsNullOrWhiteSpace(PlayerDisplayName)) PlayerDisplayName = defaultName;
 
-        MouseSensitivity = Mathf.Clamp(PlayerPrefs.GetFloat(PrefMouseSens, 0.16f), 0.04f, 0.60f);
+        SensitivityMultiplier = Mathf.Clamp(PlayerPrefs.GetFloat(PrefMouseSens, 1.0f), 0.20f, 3.00f);
+        InvertMouseY = PlayerPrefs.GetInt(PrefInvertY, 0) == 1;
         MasterVolume = Mathf.Clamp01(PlayerPrefs.GetFloat(PrefMasterVol, 0.85f));
         ApplyAudioVolume();
     }
@@ -305,7 +311,7 @@ public class MenuManager : Manager<MenuManager>
         TMP_FontAsset font = FindSharedFont();
         RectTransform dock = CreatePanelRect("TacticalDock_Pause", pausedMenuGo.transform,
             new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f),
-            new Vector2(0f, 20f), new Vector2(820f, 64f), Palette.SlateDark);
+            new Vector2(0f, 20f), new Vector2(960f, 64f), Palette.SlateDark);
 
         CreatePanelRect("AccentLine", dock,
             new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f),
@@ -313,10 +319,10 @@ public class MenuManager : Manager<MenuManager>
 
         _pauseSessionText = CreateLabel("PauseSessionCode", dock, font, "SESSION : #---", 15, Palette.AccentCyan,
             new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f),
-            new Vector2(18f, 0f), new Vector2(175f, 36f), TextAlignmentOptions.Left);
+            new Vector2(16f, 0f), new Vector2(165f, 36f), TextAlignmentOptions.Left);
 
         CreateActionButton("BtnCopySession", dock, font, "COPIER CODE", Palette.SurfacePanel, Palette.NeutralLight,
-            new Vector2(0f, 0.5f), new Vector2(196f, 0f), new Vector2(124f, 34f), () =>
+            new Vector2(0f, 0.5f), new Vector2(184f, 0f), new Vector2(118f, 34f), () =>
             {
                 if (GameManager.Instance != null && !string.IsNullOrEmpty(GameManager.Instance.CurrentJoinCode))
                 {
@@ -324,34 +330,52 @@ public class MenuManager : Manager<MenuManager>
                 }
             });
 
-        // Sensitivity stepper
+        // Sensitivity stepper (20% .. 300%)
         CreateActionButton("BtnSensMinus", dock, font, "-", Palette.SurfacePanel, Palette.NeutralLight,
-            new Vector2(0f, 0.5f), new Vector2(345f, 0f), new Vector2(32f, 34f), () => AdjustSensitivity(-0.02f));
+            new Vector2(0f, 0.5f), new Vector2(318f, 0f), new Vector2(32f, 34f), () => AdjustSensitivity(-0.15f));
 
-        _sensValueText = CreateLabel("SensLabel", dock, font, $"SENS : {MouseSensitivity:0.00}", 14, Palette.NeutralLight,
+        _sensValueText = CreateLabel("SensLabel", dock, font, $"SENS : {Mathf.RoundToInt(SensitivityMultiplier * 100f)}%", 14, Palette.NeutralLight,
             new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f),
-            new Vector2(382f, 0f), new Vector2(120f, 34f), TextAlignmentOptions.Center);
+            new Vector2(354f, 0f), new Vector2(112f, 34f), TextAlignmentOptions.Center);
 
         CreateActionButton("BtnSensPlus", dock, font, "+", Palette.SurfacePanel, Palette.NeutralLight,
-            new Vector2(0f, 0.5f), new Vector2(506f, 0f), new Vector2(32f, 34f), () => AdjustSensitivity(0.02f));
+            new Vector2(0f, 0.5f), new Vector2(470f, 0f), new Vector2(32f, 34f), () => AdjustSensitivity(0.15f));
+
+        // Y-Axis inversion toggle
+        Button invertBtn = CreateActionButton("BtnInvertY", dock, font,
+            InvertMouseY ? "AXE Y : INVERSÉ" : "AXE Y : NORMAL",
+            Palette.SurfacePanel, Palette.AccentCyan,
+            new Vector2(0f, 0.5f), new Vector2(516f, 0f), new Vector2(142f, 34f), ToggleInvertY);
+        _invertYButtonText = invertBtn.GetComponentInChildren<TMP_Text>();
 
         // Volume stepper
         CreateActionButton("BtnVolMinus", dock, font, "-", Palette.SurfacePanel, Palette.NeutralLight,
-            new Vector2(0f, 0.5f), new Vector2(564f, 0f), new Vector2(32f, 34f), () => AdjustVolume(-0.1f));
+            new Vector2(0f, 0.5f), new Vector2(674f, 0f), new Vector2(32f, 34f), () => AdjustVolume(-0.1f));
 
         _volValueText = CreateLabel("VolLabel", dock, font, $"VOL : {Mathf.RoundToInt(MasterVolume * 100f)}%", 14, Palette.NeutralLight,
             new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f),
-            new Vector2(600f, 0f), new Vector2(120f, 34f), TextAlignmentOptions.Center);
+            new Vector2(710f, 0f), new Vector2(106f, 34f), TextAlignmentOptions.Center);
 
         CreateActionButton("BtnVolPlus", dock, font, "+", Palette.SurfacePanel, Palette.NeutralLight,
-            new Vector2(0f, 0.5f), new Vector2(724f, 0f), new Vector2(32f, 34f), () => AdjustVolume(0.1f));
+            new Vector2(0f, 0.5f), new Vector2(820f, 0f), new Vector2(32f, 34f), () => AdjustVolume(0.1f));
     }
 
     private void AdjustSensitivity(float delta)
     {
-        MouseSensitivity = Mathf.Clamp(Mathf.Round((MouseSensitivity + delta) * 100f) / 100f, 0.04f, 0.60f);
-        PlayerPrefs.SetFloat(PrefMouseSens, MouseSensitivity);
-        if (_sensValueText != null) _sensValueText.text = $"SENS : {MouseSensitivity:0.00}";
+        SensitivityMultiplier = Mathf.Clamp(Mathf.Round((SensitivityMultiplier + delta) * 20f) / 20f, 0.20f, 3.00f);
+        PlayerPrefs.SetFloat(PrefMouseSens, SensitivityMultiplier);
+        if (_sensValueText != null) _sensValueText.text = $"SENS : {Mathf.RoundToInt(SensitivityMultiplier * 100f)}%";
+    }
+
+    private void ToggleInvertY()
+    {
+        InvertMouseY = !InvertMouseY;
+        PlayerPrefs.SetInt(PrefInvertY, InvertMouseY ? 1 : 0);
+        if (_invertYButtonText != null)
+        {
+            _invertYButtonText.text = InvertMouseY ? "AXE Y : INVERSÉ" : "AXE Y : NORMAL";
+            _invertYButtonText.color = InvertMouseY ? Palette.CombatAmber : Palette.AccentCyan;
+        }
     }
 
     private void AdjustVolume(float delta)
@@ -420,7 +444,7 @@ public class MenuManager : Manager<MenuManager>
         tmp.color = color;
         tmp.alignment = align;
         tmp.textWrappingMode = TextWrappingModes.NoWrap;
-        tmp.overflowMode = TextOverflowModes.Ellipsis;
+        tmp.overflowMode = TextOverflowModes.Truncate;
         tmp.raycastTarget = false;
         return tmp;
     }

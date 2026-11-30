@@ -26,8 +26,10 @@ namespace Player
         [Header("Player")]
         [SerializeField] private float _moveSpeed = 5.4f;
         [SerializeField] private float _sprintSpeed = 8.0f;
+#pragma warning disable CS0414
         [SerializeField] private float _rotationSpeed = 1.0f;
         [SerializeField] private float _speedChangeRate = 12.0f;
+#pragma warning restore CS0414
         [SerializeField] private float _jumpHeight = 1.25f;
         [SerializeField] private float _gravity = -18.0f;
         [SerializeField] private float _jumpTimeout = 0.10f;
@@ -69,6 +71,7 @@ namespace Player
         private float _currentFov = BaseHipFov;
 
         private float _speed;
+        private Vector3 _planarVelocity;
         private float _verticalVelocity;
         private const float TerminalVelocity = 53.0f;
         private float _jumpTimeoutDelta;
@@ -149,7 +152,8 @@ namespace Player
                 return;
             }
 
-            // Local Owner FPS Setup
+            // Local Owner FPS Setup (disable legacy PlayerInput SendMessages so raw 1:1 polling is never overwritten)
+            if (_playerInput != null) _playerInput.enabled = false;
             AcquireMainCameraForFirstPerson();
             SetupLocalFpsCameraAndViewmodel();
 
@@ -308,6 +312,7 @@ namespace Player
             if (_controller != null) _controller.enabled = false;
 
             transform.SetPositionAndRotation(position, Quaternion.Euler(0f, rotation.eulerAngles.y, 0f));
+            _planarVelocity = Vector3.zero;
             _verticalVelocity = -2f;
             _cinemachineTargetPitch = 0f;
             SetCrouchState(false);
@@ -357,17 +362,17 @@ namespace Player
             bool isAlive = _networkHealth == null || !_networkHealth.IsPlayerDead;
             bool canAct = GameManager.Instance != null && GameManager.Instance.IsPlaying && isAlive;
 
-            if (_playerInput != null && _playerInput.enabled != canAct)
-            {
-                _playerInput.enabled = canAct;
-            }
-
             if (_input != null)
             {
                 _input.PollCombatInputs(canAct);
             }
 
             if (!isAlive) return;
+
+            if (canAct)
+            {
+                CameraRotation();
+            }
 
             UpdateCrouchAndEyeHeight();
             GroundedCheck();
@@ -386,11 +391,6 @@ namespace Player
 
             bool isAlive = _networkHealth == null || !_networkHealth.IsPlayerDead;
             bool canLook = GameManager.Instance != null && GameManager.Instance.IsPlaying && isAlive;
-
-            if (canLook)
-            {
-                CameraRotation();
-            }
 
             SyncFirstPersonCameraTransform();
 
@@ -497,11 +497,13 @@ namespace Player
         {
             if (_input == null || _input.look.sqrMagnitude < 0.0001f) return;
 
-            float baseSens = MenuManager.Instance != null ? MenuManager.Instance.MouseSensitivity : 0.16f;
+            float baseSens = MenuManager.Instance != null ? MenuManager.Instance.MouseSensitivity : 0.15f;
+            bool invertY = MenuManager.Instance != null && MenuManager.Instance.InvertMouseY;
             float adsMultiplier = _input.aimHeld ? 0.65f : 1.0f;
-            float sens = baseSens * adsMultiplier * Mathf.Max(0.25f, _rotationSpeed);
+            float sens = baseSens * adsMultiplier;
 
-            _cinemachineTargetPitch -= _input.look.y * sens;
+            float pitchSign = invertY ? 1f : -1f;
+            _cinemachineTargetPitch += _input.look.y * sens * pitchSign;
             _cinemachineTargetPitch = Mathf.Clamp(_cinemachineTargetPitch, _yClamp.x, _yClamp.y);
 
             float yawDelta = _input.look.x * sens;
@@ -545,21 +547,8 @@ namespace Player
             bool aiming = canAct && _input != null && _input.aimHeld;
             bool sprinting = canAct && _input != null && _input.sprint && !_isCrouching && !aiming && moveVec.y > 0.1f;
 
-            float targetSpeed = _isCrouching ? 3.1f : (aiming ? _moveSpeed * 0.72f : (sprinting ? _sprintSpeed : _moveSpeed));
+            float targetSpeed = _isCrouching ? 3.2f : (aiming ? _moveSpeed * 0.75f : (sprinting ? _sprintSpeed : _moveSpeed));
             if (moveVec == Vector2.zero) targetSpeed = 0f;
-
-            float currentHorizontalSpeed = new Vector3(_controller.velocity.x, 0f, _controller.velocity.z).magnitude;
-            const float speedOffset = 0.1f;
-
-            if (currentHorizontalSpeed < targetSpeed - speedOffset || currentHorizontalSpeed > targetSpeed + speedOffset)
-            {
-                _speed = Mathf.Lerp(currentHorizontalSpeed, targetSpeed, Time.deltaTime * _speedChangeRate);
-                _speed = Mathf.Round(_speed * 1000f) / 1000f;
-            }
-            else
-            {
-                _speed = targetSpeed;
-            }
 
             Vector3 inputDirection = Vector3.zero;
             if (moveVec != Vector2.zero)
@@ -567,7 +556,12 @@ namespace Player
                 inputDirection = (transform.right * moveVec.x + transform.forward * moveVec.y).normalized;
             }
 
-            Vector3 motion = inputDirection * (_speed * Time.deltaTime) + new Vector3(0f, _verticalVelocity, 0f) * Time.deltaTime;
+            Vector3 desiredPlanarVelocity = inputDirection * targetSpeed;
+            float accel = _grounded ? (targetSpeed > 0.01f ? 52f : 60f) : 18f;
+            _planarVelocity = Vector3.MoveTowards(_planarVelocity, desiredPlanarVelocity, accel * Time.deltaTime);
+            _speed = _planarVelocity.magnitude;
+
+            Vector3 motion = (_planarVelocity + new Vector3(0f, _verticalVelocity, 0f)) * Time.deltaTime;
             _controller.Move(motion);
 
             if (_animator != null)
@@ -588,7 +582,7 @@ namespace Player
                 {
                     if (_isCrouching) SetCrouchState(false);
                     _verticalVelocity = Mathf.Sqrt(_jumpHeight * -2f * _gravity);
-                    _input.jump = false;
+                    _input.ConsumeJump();
                 }
 
                 if (_jumpTimeoutDelta >= 0f) _jumpTimeoutDelta -= Time.deltaTime;
@@ -597,7 +591,6 @@ namespace Player
             {
                 _jumpTimeoutDelta = _jumpTimeout;
                 if (_fallTimeoutDelta >= 0f) _fallTimeoutDelta -= Time.deltaTime;
-                if (_input != null) _input.jump = false;
             }
 
             if (_verticalVelocity < TerminalVelocity)
