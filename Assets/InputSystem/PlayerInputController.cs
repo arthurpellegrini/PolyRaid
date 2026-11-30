@@ -21,6 +21,7 @@ namespace InputSystem
         public bool crouchActive;
         public bool grenadePressedThisFrame;
         public int weaponSwitchRequest; // 0 = none, 1 = M4, 2 = M19, -1 = toggle
+        public int killstreakRequest;   // 0 = none, -1 = best available [V], 1 = UAV [3], 2 = Sentry [4], 3 = AirStrike [5]
 
         private bool _crouchToggled;
         private float _jumpBufferUntil;
@@ -52,6 +53,7 @@ namespace InputSystem
         public void PollCombatInputs(bool allowGameplayInput)
         {
             weaponSwitchRequest = 0;
+            killstreakRequest = 0;
             shootPressedThisFrame = false;
             reloadPressedThisFrame = false;
             grenadePressedThisFrame = false;
@@ -160,6 +162,11 @@ namespace InputSystem
 
                 if (GameSettings.WasActionPressedThisFrame(kb, BindableAction.Weapon1)) weaponSwitchRequest = 1;
                 else if (GameSettings.WasActionPressedThisFrame(kb, BindableAction.Weapon2)) weaponSwitchRequest = 2;
+
+                if (GameSettings.WasActionPressedThisFrame(kb, BindableAction.ActivateKillstreak)) killstreakRequest = -1;
+                else if (kb.digit3Key.wasPressedThisFrame) killstreakRequest = 1;
+                else if (kb.digit4Key.wasPressedThisFrame) killstreakRequest = 2;
+                else if (kb.digit5Key.wasPressedThisFrame) killstreakRequest = 3;
             }
 
             if (pad != null)

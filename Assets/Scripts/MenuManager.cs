@@ -696,25 +696,25 @@ public class MenuManager : Manager<MenuManager>
         for (int i = 0; i < GameSettings.ActionCount; i++)
         {
             BindableAction action = (BindableAction)i;
-            int col = i / 6;
-            int row = i % 6;
+            int col = i / 7;
+            int row = i % 7;
 
             float colX = col * 364f;
-            float rowY = -44f - row * 56f;
+            float rowY = -40f - row * 48f;
 
             RectTransform rowCard = CreatePanelRect($"KeyRow_{action}", keysPanel,
                 new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f),
-                new Vector2(colX, rowY), new Vector2(354f, 46f), Palette.SurfacePanel);
+                new Vector2(colX, rowY), new Vector2(354f, 41f), Palette.SurfacePanel);
 
-            CreateLabel("ActionName", rowCard, bodyFont, GameSettings.GetActionLabel(action), 13f, Palette.NeutralLight,
+            CreateLabel("ActionName", rowCard, bodyFont, GameSettings.GetActionLabel(action), 12.5f, Palette.NeutralLight,
                 new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f),
-                new Vector2(14f, 0f), new Vector2(196f, 34f), TextAlignmentOptions.Left);
+                new Vector2(14f, 0f), new Vector2(196f, 32f), TextAlignmentOptions.Left);
 
             BindableAction captured = action;
             Button keyBtn = CreateActionButton("BtnKey", rowCard, displayFont,
                 GameSettings.GetKeyDisplayLabel(action), Palette.SurfaceElevated, Palette.NeonOrange,
-                new Vector2(1f, 0.5f), new Vector2(-8f, 0f), new Vector2(132f, 34f),
-                () => StartListeningForKey(captured), 15f);
+                new Vector2(1f, 0.5f), new Vector2(-8f, 0f), new Vector2(132f, 31f),
+                () => StartListeningForKey(captured), 14.5f);
 
             view.KeyBtnBgs[action] = keyBtn.GetComponent<Image>();
             view.KeyBtnLabels[action] = keyBtn.GetComponentInChildren<TMP_Text>();

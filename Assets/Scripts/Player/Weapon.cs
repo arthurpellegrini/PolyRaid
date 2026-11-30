@@ -397,6 +397,19 @@ public class Weapon : MonoBehaviour
             }
             else
             {
+                SentryTurretController hitTurret = hit.collider.GetComponentInParent<SentryTurretController>();
+                ulong attackerNetObjId = _ownerController != null ? _ownerController.NetworkObjectId : ulong.MaxValue;
+                if (hitTurret != null && !hitTurret.IsDestroyed && hitTurret.OwnerNetObjId != attackerNetObjId)
+                {
+                    if (GameManager.Instance != null)
+                    {
+                        GameManager.Instance.DealTurretDamageRpc(hitTurret.TurretId, _currentSpec.Damage, attackerNetObjId);
+                    }
+                    if (_isLocalOwner && EventManager.Instance != null)
+                    {
+                        EventManager.Instance.Raise(new HitmarkerEvent { eIsKill = false, eIsHeadshot = false });
+                    }
+                }
                 SpawnImpactSpark(hit.point, hit.normal);
             }
             break;

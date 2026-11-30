@@ -37,6 +37,14 @@ public enum ArenaLightingMode
     TacticalDay = 2
 }
 
+public enum KillstreakType
+{
+    None = 0,
+    UavRecon = 1,      // 3 Kills
+    SentryTurret = 2,  // 5 Kills
+    AirStrike = 3      // 7 Kills
+}
+
 public enum BindableAction
 {
     MoveForward = 0,
@@ -50,7 +58,8 @@ public enum BindableAction
     Grenade = 8,
     Weapon1 = 9,
     Weapon2 = 10,
-    Scoreboard = 11
+    Scoreboard = 11,
+    ActivateKillstreak = 12
 }
 
 public enum PlayerState

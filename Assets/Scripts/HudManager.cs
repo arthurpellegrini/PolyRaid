@@ -93,6 +93,32 @@ public class HudManager : Manager<HudManager>
     private readonly List<ScoreboardRow> _scoreboardRows = new List<ScoreboardRow>();
     private float _scoreboardNextRefresh;
 
+    // CoD Killstreak Stack, Callout Banner & UAV 2D Radar Diamonds
+    private TMP_Text _streakCounterText;
+    private RectTransform _uavActivePill;
+    private TMP_Text _uavActiveTimerText;
+    private readonly Image[] _streakTierBgs = new Image[3];
+    private readonly TMP_Text[] _streakTierTexts = new TMP_Text[3];
+    private int _currentStreakCount;
+    private int _availableStreaksMask;
+
+    private RectTransform _streakCalloutBanner;
+    private CanvasGroup _streakCalloutGroup;
+    private Image _streakCalloutAccent;
+    private TMP_Text _streakCalloutTitle;
+    private TMP_Text _streakCalloutSubtitle;
+    private Coroutine _streakBannerRoutine;
+
+    private RectTransform _uavRadarLayer;
+    private readonly List<UavDiamondMarker> _uavMarkers = new List<UavDiamondMarker>();
+
+    private class UavDiamondMarker
+    {
+        public RectTransform Root;
+        public Image DiamondImg;
+        public TMP_Text DistLabel;
+    }
+
     // GameOver dynamic summary
     private TMP_Text _gameOverWinnerText;
     private TMP_Text _gameOverSummaryText;
@@ -176,6 +202,7 @@ public class HudManager : Manager<HudManager>
 
         // 3. Dynamic Crosshair Spread & Live Stance Badge
         UpdateDynamicReticleAndStance(dt);
+        UpdateUavRadarDiamonds();
 
         // 4. Expire Killfeed entries
         for (int i = _killFeedItems.Count - 1; i >= 0; i--)
@@ -448,14 +475,135 @@ public class HudManager : Manager<HudManager>
             _grenadeKeyLabel.text = $"GRENADES [{GameSettings.GetKeyDisplayLabel(BindableAction.Grenade)}]";
         }
 
+        RefreshKillstreakStackUI();
+
         if (_controlsHintStrip != null)
         {
             string kR = GameSettings.GetKeyDisplayLabel(BindableAction.Reload);
             string kG = GameSettings.GetKeyDisplayLabel(BindableAction.Grenade);
             string kC = GameSettings.GetKeyDisplayLabel(BindableAction.Crouch);
+            string kV = GameSettings.GetKeyDisplayLabel(BindableAction.ActivateKillstreak);
             string kTab = GameSettings.GetKeyDisplayLabel(BindableAction.Scoreboard);
             _controlsHintStrip.text =
-                $"[{kR}] Recharger   ·   [{kG}] Grenade   ·   [{kC}] Accroupi   ·   [{kTab}] Classement   ·   [ÉCHAP] Options & Touches";
+                $"[{kR}] Recharger  ·  [{kG}] Grenade  ·  [{kC}] Accroupi  ·  [{kV}] Killstreak  ·  [{kTab}] Scores  ·  [ÉCHAP] Options";
+        }
+    }
+
+    private void RefreshKillstreakStackUI()
+    {
+        if (_streakCounterText != null)
+        {
+            _streakCounterText.text = $"SÉRIE : {_currentStreakCount}";
+            _streakCounterText.color = _currentStreakCount >= 3 ? Palette.NeonOrange : Palette.MutedText;
+        }
+
+        string actKey = GameSettings.GetKeyDisplayLabel(BindableAction.ActivateKillstreak);
+        string[] names = { "3 · UAV RECON", "5 · TOURELLE AUTO", "7 · FRAPPE AÉRIENNE" };
+        string[] slotKeys = { "3", "4", "5" };
+
+        // Highlight highest ready slot with the main [V] trigger hint
+        int highestReadyIdx = -1;
+        for (int i = 2; i >= 0; i--)
+        {
+            if ((_availableStreaksMask & (1 << i)) != 0)
+            {
+                highestReadyIdx = i;
+                break;
+            }
+        }
+
+        for (int i = 0; i < 3; i++)
+        {
+            bool ready = (_availableStreaksMask & (1 << i)) != 0;
+            if (_streakTierBgs[i] != null)
+            {
+                _streakTierBgs[i].color = ready ? Palette.NeonOrange : Palette.SlateDark;
+            }
+            if (_streakTierTexts[i] != null)
+            {
+                string keyTag = ready
+                    ? (i == highestReadyIdx ? $"[{actKey}] PRÊT" : $"[{slotKeys[i]}] PRÊT")
+                    : "";
+                _streakTierTexts[i].text = ready ? $"{names[i]}   {keyTag}" : names[i];
+                _streakTierTexts[i].color = ready ? Palette.NeutralLight : Palette.MutedText;
+            }
+        }
+    }
+
+    private void UpdateUavRadarDiamonds()
+    {
+        if (_uavRadarLayer == null) return;
+
+        PlayerController local = PlayerController.LocalInstance;
+        float remSec = 0f;
+        bool uavActive = local != null &&
+                         GameManager.Instance != null &&
+                         GameManager.Instance.IsPlaying &&
+                         UavDroneController.IsActiveForOwner(local.NetworkObjectId, out remSec);
+
+        if (_uavActivePill != null && _uavActivePill.gameObject.activeSelf != uavActive)
+        {
+            _uavActivePill.gameObject.SetActive(uavActive);
+        }
+
+        if (!uavActive)
+        {
+            for (int i = 0; i < _uavMarkers.Count; i++)
+            {
+                if (_uavMarkers[i].Root.gameObject.activeSelf) _uavMarkers[i].Root.gameObject.SetActive(false);
+            }
+            return;
+        }
+
+        if (_uavActiveTimerText != null)
+        {
+            _uavActiveTimerText.text = $"UAV RADAR ACTIF · {remSec:0.0}s";
+        }
+
+        Camera cam = Camera.main;
+        if (cam == null) return;
+
+        PlayerNetworkHealth[] all = FindObjectsByType<PlayerNetworkHealth>();
+        int used = 0;
+        float pulse = 0.78f + 0.22f * Mathf.Sin(Time.unscaledTime * 8f);
+
+        for (int i = 0; i < all.Length && used < _uavMarkers.Count; i++)
+        {
+            PlayerNetworkHealth target = all[i];
+            if (target == null || !target.IsSpawned || target.IsPlayerDead) continue;
+            if (target.NetworkObjectId == local.NetworkObjectId) continue;
+
+            Vector3 worldPt = target.transform.position + Vector3.up * 1.25f;
+            Vector3 screenPt = cam.WorldToScreenPoint(worldPt);
+
+            // Mirror behind-camera enemies onto screen edges so player gets 360° radar awareness
+            if (screenPt.z < 0f)
+            {
+                screenPt.x = Screen.width - screenPt.x;
+                screenPt.y = 48f;
+            }
+
+            screenPt.x = Mathf.Clamp(screenPt.x, 42f, Screen.width - 42f);
+            screenPt.y = Mathf.Clamp(screenPt.y, 48f, Screen.height - 48f);
+
+            if (RectTransformUtility.ScreenPointToLocalPointInRectangle(_uavRadarLayer, new Vector2(screenPt.x, screenPt.y), null, out Vector2 localUiPos))
+            {
+                UavDiamondMarker m = _uavMarkers[used++];
+                if (!m.Root.gameObject.activeSelf) m.Root.gameObject.SetActive(true);
+                m.Root.anchoredPosition = localUiPos;
+
+                int distMeters = Mathf.RoundToInt(Vector3.Distance(local.transform.position, target.transform.position));
+                m.DistLabel.text = $"{distMeters}m";
+
+                Color col = Palette.NeonOrange;
+                col.a = pulse;
+                m.DiamondImg.color = col;
+            }
+        }
+
+        for (int j = used; j < _uavMarkers.Count; j++)
+        {
+            if (_uavMarkers[j].Root.gameObject.activeSelf) _uavMarkers[j].Root.gameObject.SetActive(false);
         }
     }
     #endregion
@@ -659,8 +807,140 @@ public class HudManager : Manager<HudManager>
             new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(430f, 64f), TextAlignmentOptions.Center);
         _respawnBanner.gameObject.SetActive(false);
 
-        // 9. Live Deathmatch Scoreboard
+        // 9. Live Deathmatch Scoreboard + CoD Killstreak Stack, Radar & Callouts
+        BuildKillstreakHudElements(rootRt, displayFont, bodyFont);
         BuildScoreboardOverlay(rootRt, displayFont, bodyFont);
+    }
+
+    private void BuildKillstreakHudElements(RectTransform rootRt, TMP_FontAsset displayFont, TMP_FontAsset bodyFont)
+    {
+        // Fullscreen non-blocking layer behind crosshair for UAV 2D Target Diamonds
+        GameObject radarGo = new GameObject("UAV_RadarDiamondsLayer", typeof(RectTransform));
+        radarGo.transform.SetParent(rootRt, false);
+        radarGo.transform.SetSiblingIndex(1); // Right above DamageVignette
+        _uavRadarLayer = radarGo.GetComponent<RectTransform>();
+        _uavRadarLayer.anchorMin = Vector2.zero;
+        _uavRadarLayer.anchorMax = Vector2.one;
+        _uavRadarLayer.offsetMin = Vector2.zero;
+        _uavRadarLayer.offsetMax = Vector2.zero;
+
+        _uavMarkers.Clear();
+        for (int i = 0; i < 8; i++)
+        {
+            GameObject mGo = new GameObject($"UavDiamond_{i}", typeof(RectTransform));
+            mGo.transform.SetParent(_uavRadarLayer, false);
+            RectTransform mRt = mGo.GetComponent<RectTransform>();
+            mRt.anchorMin = new Vector2(0.5f, 0.5f);
+            mRt.anchorMax = new Vector2(0.5f, 0.5f);
+            mRt.sizeDelta = new Vector2(36f, 36f);
+
+            RectTransform diamond = CreateBox("Diamond", mRt, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(14f, 14f), Palette.NeonOrange);
+            diamond.localRotation = Quaternion.Euler(0f, 0f, 45f);
+
+            RectTransform core = CreateBox("Core", diamond, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(6f, 6f), Palette.SlateDark);
+            core.localRotation = Quaternion.identity;
+
+            TMP_Text distTxt = CreateOverlayText("Dist", mRt, bodyFont, "20m", 11f, Palette.CombatAmber,
+                new Vector2(0.5f, 0f), new Vector2(0f, -12f), new Vector2(64f, 16f), TextAlignmentOptions.Center);
+
+            mGo.SetActive(false);
+            _uavMarkers.Add(new UavDiamondMarker
+            {
+                Root = mRt,
+                DiamondImg = diamond.GetComponent<Image>(),
+                DistLabel = distTxt
+            });
+        }
+
+        // Right-Side CoD Killstreak Stack (anchored cleanly above BottomRightArsenal)
+        RectTransform stackRoot = CreateBox("KillstreakStack", rootRt,
+            new Vector2(1f, 0f), new Vector2(-24f, 132f), new Vector2(236f, 128f), Color.clear, new Vector2(1f, 0f));
+
+        // Streak counter header
+        RectTransform hdrPill = CreateBox("StreakHeader", stackRoot,
+            new Vector2(1f, 1f), Vector2.zero, new Vector2(132f, 22f), Palette.SurfacePanel, new Vector2(1f, 1f));
+        _streakCounterText = CreateOverlayText("StreakCountTxt", hdrPill, displayFont, "SÉRIE : 0", 13.5f, Palette.MutedText,
+            new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(120f, 20f), TextAlignmentOptions.Center);
+
+        // 3 Tier Slots (bottom = 3 UAV, middle = 5 Sentry, top = 7 AirStrike)
+        for (int i = 0; i < 3; i++)
+        {
+            float yPos = i * 31f;
+            RectTransform tierRt = CreateBox($"StreakTier_{i}", stackRoot,
+                new Vector2(1f, 0f), new Vector2(0f, yPos), new Vector2(236f, 27f), Palette.SlateDark, new Vector2(1f, 0f));
+            CreateBox("RightTick", tierRt, new Vector2(1f, 0.5f), Vector2.zero, new Vector2(3f, 27f), Palette.CombatAmber, new Vector2(1f, 0.5f));
+
+            _streakTierBgs[i] = tierRt.GetComponent<Image>();
+            _streakTierTexts[i] = CreateOverlayText("TierTxt", tierRt, bodyFont, "", 11.5f, Palette.MutedText,
+                new Vector2(0.5f, 0.5f), new Vector2(-2f, 0f), new Vector2(216f, 22f), TextAlignmentOptions.Right);
+        }
+
+        // Active UAV Countdown Pill right above KillstreakStack
+        _uavActivePill = CreateBox("UavActiveBadge", rootRt,
+            new Vector2(1f, 0f), new Vector2(-24f, 266f), new Vector2(236f, 26f), Palette.SlateDark, new Vector2(1f, 0f));
+        CreateBox("CyanBar", _uavActivePill, new Vector2(1f, 0.5f), Vector2.zero, new Vector2(4f, 26f), Palette.AccentCyan, new Vector2(1f, 0.5f));
+        _uavActiveTimerText = CreateOverlayText("UavTimerTxt", _uavActivePill, displayFont, "UAV RADAR ACTIF", 14f, Palette.AccentCyan,
+            new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(218f, 22f), TextAlignmentOptions.Center);
+        _uavActivePill.gameObject.SetActive(false);
+
+        // Top-Center Animated CoD Radio Callout Banner (below TopMatchHeader)
+        _streakCalloutBanner = CreateBox("KillstreakCalloutBanner", rootRt,
+            new Vector2(0.5f, 1f), new Vector2(0f, -82f), new Vector2(510f, 56f), Palette.SlateDark, new Vector2(0.5f, 1f));
+        _streakCalloutGroup = _streakCalloutBanner.gameObject.AddComponent<CanvasGroup>();
+        RectTransform topStripe = CreateBox("CalloutStripe", _streakCalloutBanner,
+            new Vector2(0.5f, 1f), Vector2.zero, new Vector2(510f, 3f), Palette.NeonOrange, new Vector2(0.5f, 1f));
+        _streakCalloutAccent = topStripe.GetComponent<Image>();
+
+        _streakCalloutTitle = CreateOverlayText("CalloutTitle", _streakCalloutBanner, displayFont, "", 19f, Palette.NeonOrange,
+            new Vector2(0.5f, 1f), new Vector2(0f, -6f), new Vector2(486f, 26f), TextAlignmentOptions.Center, new Vector2(0.5f, 1f));
+        _streakCalloutSubtitle = CreateOverlayText("CalloutSub", _streakCalloutBanner, bodyFont, "", 12f, Palette.NeutralLight,
+            new Vector2(0.5f, 0f), new Vector2(0f, 6f), new Vector2(486f, 20f), TextAlignmentOptions.Center, new Vector2(0.5f, 0f));
+        _streakCalloutBanner.gameObject.SetActive(false);
+
+        RefreshKillstreakStackUI();
+    }
+
+    private void ShowKillstreakBanner(KillstreakBannerEvent e)
+    {
+        if (_streakCalloutBanner == null || e == null) return;
+
+        Color accent = e.eIsAlert ? Palette.DangerCrimson : Palette.NeonOrange;
+        if (_streakCalloutAccent != null) _streakCalloutAccent.color = accent;
+        if (_streakCalloutTitle != null)
+        {
+            _streakCalloutTitle.text = e.eTitle ?? string.Empty;
+            _streakCalloutTitle.color = accent;
+        }
+        if (_streakCalloutSubtitle != null)
+        {
+            _streakCalloutSubtitle.text = e.eSubtitle ?? string.Empty;
+            _streakCalloutSubtitle.color = Palette.NeutralLight;
+        }
+
+        if (_streakBannerRoutine != null) StopCoroutine(_streakBannerRoutine);
+        _streakBannerRoutine = StartCoroutine(AnimateKillstreakBannerCoroutine());
+    }
+
+    private IEnumerator AnimateKillstreakBannerCoroutine()
+    {
+        _streakCalloutBanner.gameObject.SetActive(true);
+        if (_streakCalloutGroup != null) _streakCalloutGroup.alpha = 1f;
+
+        yield return Ease.Tween(0.18f, k =>
+        {
+            float s = Mathf.Lerp(0.82f, 1f, k);
+            _streakCalloutBanner.localScale = new Vector3(s, s, 1f);
+        }, Ease.OutBack);
+
+        yield return new WaitForSecondsRealtime(2.8f);
+
+        yield return Ease.Tween(0.35f, k =>
+        {
+            if (_streakCalloutGroup != null) _streakCalloutGroup.alpha = 1f - k;
+        }, Ease.OutCubic);
+
+        _streakCalloutBanner.gameObject.SetActive(false);
+        _streakBannerRoutine = null;
     }
 
     private void BuildDynamicReticle(RectTransform parent)
@@ -995,6 +1275,13 @@ public class HudManager : Manager<HudManager>
     protected override void PlayerCrouchChanged(PlayerCrouchChangedEvent e) { RefreshCrouchUI(e.eIsCrouching); }
     protected override void Hitmarker(HitmarkerEvent e) { ShowHitmarker(e); }
     protected override void KillFeed(KillFeedEvent e) { PushKillFeedEntry(e); }
+    protected override void PlayerKillstreakState(PlayerKillstreakStateEvent e)
+    {
+        _currentStreakCount = e.eCurrentStreak;
+        _availableStreaksMask = e.eAvailableMask;
+        RefreshKillstreakStackUI();
+    }
+    protected override void KillstreakBanner(KillstreakBannerEvent e) { ShowKillstreakBanner(e); }
 
     protected override void PlayerRespawnCountdown(PlayerRespawnCountdownEvent e)
     {

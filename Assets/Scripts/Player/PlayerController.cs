@@ -93,6 +93,8 @@ namespace Player
 
         private int _grenadesRemaining = MaxGrenadesPerLife;
         private float _nextGrenadeTime;
+        private float _cameraShakeTimer;
+        private float _cameraShakeIntensity;
 
         private readonly List<Renderer> _bodyRenderers = new List<Renderer>();
         private readonly List<Renderer> _weaponRenderers = new List<Renderer>();
@@ -359,6 +361,14 @@ namespace Player
                 if (_mainCamera != null)
                 {
                     _mainCamera.transform.SetPositionAndRotation(_fpsCameraPivot.position, _fpsCameraPivot.rotation);
+
+            if (_cameraShakeTimer > 0f)
+            {
+                _cameraShakeTimer -= Time.deltaTime;
+                Vector3 shakeOffset = Random.insideUnitSphere * (_cameraShakeIntensity * 0.14f);
+                _mainCamera.transform.position += shakeOffset;
+                _cameraShakeIntensity = Mathf.MoveTowards(_cameraShakeIntensity, 0f, Time.deltaTime * 1.6f);
+            }
                 }
             }
 
@@ -525,6 +535,12 @@ namespace Player
                 Vector3 throwVel = _fpsCameraPivot.forward * 16.5f + Vector3.up * 3.4f;
                 ThrowGrenadeRpc(throwOrigin, throwVel);
             }
+
+            if (_input.killstreakRequest != 0 && _fpsCameraPivot != null)
+            {
+                int slot = _input.killstreakRequest < 0 ? 0 : _input.killstreakRequest;
+                RequestActivateKillstreakRpc(slot, _fpsCameraPivot.position, _fpsCameraPivot.forward);
+            }
         }
 
         private void GroundedCheck()
@@ -572,6 +588,14 @@ namespace Player
 
             _mainCamera.transform.SetPositionAndRotation(_fpsCameraPivot.position, _fpsCameraPivot.rotation);
 
+            if (_cameraShakeTimer > 0f)
+            {
+                _cameraShakeTimer -= Time.deltaTime;
+                Vector3 shakeOffset = Random.insideUnitSphere * (_cameraShakeIntensity * 0.14f);
+                _mainCamera.transform.position += shakeOffset;
+                _cameraShakeIntensity = Mathf.MoveTowards(_cameraShakeIntensity, 0f, Time.deltaTime * 1.6f);
+            }
+
             if (_mainCameraComponent != null)
             {
                 float hipFov = GameSettings.BaseFov;
@@ -592,7 +616,8 @@ namespace Player
             bool aiming = canAct && _input != null && _input.aimHeld;
             bool sprinting = canAct && _input != null && _input.sprint && !_isCrouching && !aiming && moveVec.y > 0.1f;
 
-            float targetSpeed = _isCrouching ? 3.2f : (aiming ? _moveSpeed * 0.75f : (sprinting ? _sprintSpeed : _moveSpeed));
+            float uavBoost = UavDroneController.IsActiveForOwner(NetworkObjectId, out _) ? 1.14f : 1.0f;
+            float targetSpeed = (_isCrouching ? 3.2f : (aiming ? _moveSpeed * 0.75f : (sprinting ? _sprintSpeed : _moveSpeed))) * uavBoost;
             if (moveVec == Vector2.zero) targetSpeed = 0f;
 
             Vector3 inputDirection = Vector3.zero;
@@ -675,6 +700,21 @@ namespace Player
         {
             if (IsLocalHuman || _weapon == null) return;
             _weapon.PlayRemoteShotEffects(endPoint, (WeaponType)weaponType);
+        }
+
+        public void TriggerCameraShake(float intensity, float duration)
+        {
+            _cameraShakeIntensity = Mathf.Max(_cameraShakeIntensity, intensity);
+            _cameraShakeTimer = Mathf.Max(_cameraShakeTimer, duration);
+        }
+
+        [Rpc(SendTo.Server)]
+        private void RequestActivateKillstreakRpc(int preferredSlot, Vector3 aimOrigin, Vector3 aimForward)
+        {
+            if (GameManager.Instance != null && _networkHealth != null)
+            {
+                GameManager.Instance.TryActivateKillstreakServer(_networkHealth, preferredSlot, aimOrigin, aimForward);
+            }
         }
 
         [Rpc(SendTo.Server)]

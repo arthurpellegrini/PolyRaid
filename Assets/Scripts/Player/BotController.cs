@@ -203,6 +203,19 @@ public class BotController : MonoBehaviour
             _hasLineOfSight = false;
         }
 
+        // Bots on Normal+ call in earned CoD Killstreaks!
+        if (_difficulty >= BotDifficulty.Normal &&
+            _health.AvailableStreaksMask.Value != 0 &&
+            GameManager.Instance != null &&
+            Random.value < dt * 0.85f)
+        {
+            Vector3 aimOrigin = transform.position + Vector3.up * 1.5f;
+            Vector3 aimFwd = _currentTarget != null
+                ? (_currentTarget.transform.position - aimOrigin).normalized
+                : transform.forward;
+            GameManager.Instance.TryActivateKillstreakServer(_health, 0, aimOrigin, aimFwd);
+        }
+
         if (_currentTarget != null && _hasLineOfSight)
         {
             UpdateCombatBehaviour(dt);

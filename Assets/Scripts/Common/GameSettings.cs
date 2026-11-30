@@ -34,7 +34,8 @@ public static class GameSettings
         Key.G,          // Grenade
         Key.Digit1,     // Weapon1
         Key.Digit2,     // Weapon2
-        Key.Tab         // Scoreboard
+        Key.Tab,        // Scoreboard
+        Key.V           // ActivateKillstreak (3/4/5 also supported as secondary shortcuts)
     };
 
     private static readonly string[] ActionFrenchLabels =
@@ -50,7 +51,8 @@ public static class GameSettings
         "GRENADE FRAG",
         "ARME 1 (M4A1)",
         "ARME 2 (M19)",
-        "TABLEAU DES SCORES"
+        "TABLEAU DES SCORES",
+        "LANCER KILLSTREAK"
     };
 
     private static readonly Key[] ActiveBindings = new Key[ActionCount];

@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Collections.Generic;
 using Unity.Netcode;
 using UnityEngine;
 
@@ -144,6 +145,21 @@ public class GrenadeProjectile : MonoBehaviour
             float falloff = 1f - Mathf.Clamp01(dist / ExplosionRadius);
             int damage = Mathf.RoundToInt(Mathf.Lerp(22f, MaxExplosionDamage, falloff * falloff));
             hp.ApplyDamageServer(damage, _throwerNetObjId, "GRENADE", false, targetChest);
+        }
+
+        if (GameManager.Instance != null)
+        {
+            List<int> hitTurrets = new List<int>();
+            foreach (SentryTurretController t in SentryTurretController.AllActive)
+            {
+                if (t == null || t.IsDestroyed || t.OwnerNetObjId == _throwerNetObjId) continue;
+                float d = Vector3.Distance(blastCenter, t.transform.position + Vector3.up * 0.5f);
+                if (d <= ExplosionRadius) hitTurrets.Add(t.TurretId);
+            }
+            for (int i = 0; i < hitTurrets.Count; i++)
+            {
+                GameManager.Instance.DamageSentryTurretServer(hitTurrets[i], 140, _throwerNetObjId);
+            }
         }
     }
 

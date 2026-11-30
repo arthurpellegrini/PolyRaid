@@ -26,6 +26,8 @@ public abstract class SingletonGameStateObserver<T> : Singleton<T>, IEventHandle
         EventManager.Instance.AddListener<HitmarkerEvent>(Hitmarker);
         EventManager.Instance.AddListener<KillFeedEvent>(KillFeed);
         EventManager.Instance.AddListener<PlayerRespawnCountdownEvent>(PlayerRespawnCountdown);
+        EventManager.Instance.AddListener<PlayerKillstreakStateEvent>(PlayerKillstreakState);
+        EventManager.Instance.AddListener<KillstreakBannerEvent>(KillstreakBanner);
     }
 
     public virtual void UnsubscribeEvents()
@@ -51,6 +53,8 @@ public abstract class SingletonGameStateObserver<T> : Singleton<T>, IEventHandle
         EventManager.Instance.RemoveListener<HitmarkerEvent>(Hitmarker);
         EventManager.Instance.RemoveListener<KillFeedEvent>(KillFeed);
         EventManager.Instance.RemoveListener<PlayerRespawnCountdownEvent>(PlayerRespawnCountdown);
+        EventManager.Instance.RemoveListener<PlayerKillstreakStateEvent>(PlayerKillstreakState);
+        EventManager.Instance.RemoveListener<KillstreakBannerEvent>(KillstreakBanner);
     }
 
     protected override void Awake() { base.Awake(); SubscribeEvents(); }
@@ -76,4 +80,6 @@ public abstract class SingletonGameStateObserver<T> : Singleton<T>, IEventHandle
     protected virtual void Hitmarker(HitmarkerEvent e) { }
     protected virtual void KillFeed(KillFeedEvent e) { }
     protected virtual void PlayerRespawnCountdown(PlayerRespawnCountdownEvent e) { }
+    protected virtual void PlayerKillstreakState(PlayerKillstreakStateEvent e) { }
+    protected virtual void KillstreakBanner(KillstreakBannerEvent e) { }
 }

@@ -18,6 +18,10 @@ public static class ProceduralAudio
     private static AudioClip _grenadeBoom;
     private static AudioClip _hurtThud;
     private static AudioClip _uiClick;
+    private static AudioClip _streakReadyChime;
+    private static AudioClip _radarPing;
+    private static AudioClip _turretBeep;
+    private static AudioClip _jetFlyby;
 
     public static AudioClip RifleShot => _rifleShot != null ? _rifleShot : (_rifleShot = BuildGunshot("RifleShot", 0.14f, 165f, 48f, 0.85f));
     public static AudioClip PistolShot => _pistolShot != null ? _pistolShot : (_pistolShot = BuildGunshot("PistolShot", 0.11f, 240f, 70f, 0.70f));
@@ -29,6 +33,10 @@ public static class ProceduralAudio
     public static AudioClip GrenadeBeep => _grenadeBeep != null ? _grenadeBeep : (_grenadeBeep = BuildTone("GrenadeBeep", 0.065f, 1320f, 1560f));
     public static AudioClip GrenadeBoom => _grenadeBoom != null ? _grenadeBoom : (_grenadeBoom = BuildExplosion("GrenadeBoom", 0.55f));
     public static AudioClip HurtThud => _hurtThud != null ? _hurtThud : (_hurtThud = BuildGunshot("HurtThud", 0.10f, 110f, 38f, 0.35f));
+    public static AudioClip StreakReadyChime => _streakReadyChime != null ? _streakReadyChime : (_streakReadyChime = BuildStreakChime("StreakReadyChime"));
+    public static AudioClip RadarPing => _radarPing != null ? _radarPing : (_radarPing = BuildTone("RadarPing", 0.18f, 1680f, 1180f));
+    public static AudioClip TurretBeep => _turretBeep != null ? _turretBeep : (_turretBeep = BuildTone("TurretBeep", 0.085f, 980f, 1740f));
+    public static AudioClip JetFlyby => _jetFlyby != null ? _jetFlyby : (_jetFlyby = BuildJetFlyby("JetFlyby", 1.65f));
 
     public static void Play2D(AudioClip clip, float volume = 0.7f, float pitchJitter = 0.05f)
     {
@@ -216,6 +224,52 @@ public static class ProceduralAudio
             brown = Mathf.Clamp(brown + white * 0.18f, -1f, 1f) * 0.96f;
             phase += 2f * Mathf.PI * Mathf.Lerp(95f, 28f, t) / SampleRate;
             samples[i] = Mathf.Clamp((brown * 0.75f + Mathf.Sin(phase) * 0.55f) * env, -1f, 1f);
+        }
+        return CreateClip(name, samples);
+    }
+
+    private static AudioClip BuildStreakChime(string name)
+    {
+        float[] notes = { 523.25f, 659.25f, 783.99f, 1046.50f };
+        int count = Mathf.RoundToInt(SampleRate * 0.48f);
+        float[] samples = new float[count];
+        for (int i = 0; i < count; i++)
+        {
+            float sec = (float)i / SampleRate;
+            float sum = 0f;
+            for (int n = 0; n < notes.Length; n++)
+            {
+                float start = n * 0.08f;
+                if (sec >= start && sec < start + 0.22f)
+                {
+                    float lt = (sec - start) / 0.22f;
+                    float env = Mathf.Sin(Mathf.Min(1f, lt * 12f) * Mathf.PI * 0.5f) * Mathf.Pow(1f - lt, 1.5f);
+                    sum += (Mathf.Sin(2f * Mathf.PI * notes[n] * sec) * 0.36f +
+                            Mathf.Sin(4f * Mathf.PI * notes[n] * sec) * 0.12f) * env;
+                }
+            }
+            samples[i] = Mathf.Clamp(sum, -1f, 1f);
+        }
+        return CreateClip(name, samples);
+    }
+
+    private static AudioClip BuildJetFlyby(string name, float duration)
+    {
+        int count = Mathf.RoundToInt(SampleRate * duration);
+        float[] samples = new float[count];
+        System.Random rng = new System.Random(4096);
+        float brown = 0f;
+        float phase = 0f;
+        for (int i = 0; i < count; i++)
+        {
+            float t = (float)i / count;
+            // Swells to supersonic peak at t = 0.42 then Doppler-fades out
+            float swell = Mathf.Sin(Mathf.Pow(t, 0.85f) * Mathf.PI);
+            float white = (float)(rng.NextDouble() * 2.0 - 1.0);
+            brown = Mathf.Clamp(brown + white * 0.24f, -1f, 1f) * 0.94f;
+            float dopplerFreq = Mathf.Lerp(260f, 72f, t);
+            phase += 2f * Mathf.PI * dopplerFreq / SampleRate;
+            samples[i] = Mathf.Clamp((brown * 0.70f + Mathf.Sin(phase) * 0.35f) * swell * 0.85f, -1f, 1f);
         }
         return CreateClip(name, samples);
     }

@@ -28,6 +28,12 @@ public class PlayerNetworkHealth : NetworkBehaviour
     public NetworkVariable<bool> IsBot = new NetworkVariable<bool>(
         false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
 
+    public NetworkVariable<int> CurrentStreak = new NetworkVariable<int>(
+        0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+
+    public NetworkVariable<int> AvailableStreaksMask = new NetworkVariable<int>(
+        0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+
     public NetworkVariable<FixedString32Bytes> PlayerName = new NetworkVariable<FixedString32Bytes>(
         default, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
 
@@ -68,11 +74,15 @@ public class PlayerNetworkHealth : NetworkBehaviour
         Kills.OnValueChanged += OnStatsChanged;
         Deaths.OnValueChanged += OnStatsChanged;
         IsDead.OnValueChanged += OnDeadStateChanged;
+        CurrentStreak.OnValueChanged += OnStreakStateChanged;
+        AvailableStreaksMask.OnValueChanged += OnStreakStateChanged;
 
         if (IsServer)
         {
             Health.Value = MaxHealth;
             IsDead.Value = false;
+            CurrentStreak.Value = 0;
+            AvailableStreaksMask.Value = 0;
             _spawnImmunityUntil = Time.time + 1.15f;
         }
 
@@ -84,6 +94,7 @@ public class PlayerNetworkHealth : NetworkBehaviour
 
             RaiseOwnerHealthEvent(Health.Value, false);
             RaiseOwnerScoreEvent();
+            RaiseOwnerStreakEvent();
         }
 
         ApplyDeadVisualState(IsDead.Value);
@@ -96,6 +107,8 @@ public class PlayerNetworkHealth : NetworkBehaviour
         Kills.OnValueChanged -= OnStatsChanged;
         Deaths.OnValueChanged -= OnStatsChanged;
         IsDead.OnValueChanged -= OnDeadStateChanged;
+        CurrentStreak.OnValueChanged -= OnStreakStateChanged;
+        AvailableStreaksMask.OnValueChanged -= OnStreakStateChanged;
         base.OnNetworkDespawn();
     }
 
@@ -132,6 +145,50 @@ public class PlayerNetworkHealth : NetworkBehaviour
     {
         if (!IsLocalHuman) return;
         RaiseOwnerScoreEvent();
+    }
+
+    private void OnStreakStateChanged(int previousValue, int newValue)
+    {
+        if (!IsLocalHuman) return;
+        RaiseOwnerStreakEvent();
+    }
+
+    private void RaiseOwnerStreakEvent()
+    {
+        if (EventManager.Instance == null) return;
+        EventManager.Instance.Raise(new PlayerKillstreakStateEvent
+        {
+            eCurrentStreak = CurrentStreak.Value,
+            eAvailableMask = AvailableStreaksMask.Value
+        });
+    }
+
+    public KillstreakType PickStreakToActivate(int preferredSlot)
+    {
+        int mask = AvailableStreaksMask.Value;
+        if (mask == 0) return KillstreakType.None;
+
+        if (preferredSlot >= 1 && preferredSlot <= 3)
+        {
+            int bit = 1 << (preferredSlot - 1);
+            if ((mask & bit) != 0) return (KillstreakType)preferredSlot;
+            return KillstreakType.None;
+        }
+
+        // Default [V]: deploy highest unlocked tier first (CoD style)
+        if ((mask & 4) != 0) return KillstreakType.AirStrike;
+        if ((mask & 2) != 0) return KillstreakType.SentryTurret;
+        if ((mask & 1) != 0) return KillstreakType.UavRecon;
+        return KillstreakType.None;
+    }
+
+    public bool ConsumeStreakServer(KillstreakType type)
+    {
+        if (!IsServer || type == KillstreakType.None) return false;
+        int bit = 1 << ((int)type - 1);
+        if ((AvailableStreaksMask.Value & bit) == 0) return false;
+        AvailableStreaksMask.Value &= ~bit;
+        return true;
     }
 
     private void OnDeadStateChanged(bool previousValue, bool newValue)
@@ -200,6 +257,7 @@ public class PlayerNetworkHealth : NetworkBehaviour
     {
         IsDead.Value = true;
         Deaths.Value += 1;
+        CurrentStreak.Value = 0; // Reset consecutive streak on death (already-earned killstreaks remain in inventory)
 
         string killerName = DisplayName;
         PlayerNetworkHealth attackerHealth = ResolveParticipantByNetObjId(attackerNetObjId);
@@ -211,6 +269,13 @@ public class PlayerNetworkHealth : NetworkBehaviour
             {
                 attackerHealth.Kills.Value += 1;
                 attackerHealth.Score.Value += isHeadshot ? 150 : 100;
+
+                // Direct weapon/grenade kills advance CoD Killstreak chain
+                bool isKillstreakKill = weaponName == "TOURELLE" || weaponName == "FRAPPE AÉRIENNE";
+                if (!isKillstreakKill)
+                {
+                    attackerHealth.AdvanceKillstreakServer();
+                }
             }
         }
 
@@ -273,6 +338,8 @@ public class PlayerNetworkHealth : NetworkBehaviour
         Kills.Value = 0;
         Deaths.Value = 0;
         Score.Value = 0;
+        CurrentStreak.Value = 0;
+        AvailableStreaksMask.Value = 0;
         Health.Value = MaxHealth;
         IsDead.Value = false;
         _spawnImmunityUntil = Time.time + 1.15f;
@@ -285,6 +352,49 @@ public class PlayerNetworkHealth : NetworkBehaviour
         Quaternion spawnRot = spawn != null ? spawn.rotation : Quaternion.identity;
 
         ExecuteRespawnRpc(spawnPos, spawnRot);
+    }
+
+    private void AdvanceKillstreakServer()
+    {
+        int next = CurrentStreak.Value + 1;
+        CurrentStreak.Value = next;
+
+        KillstreakType unlocked = KillstreakType.None;
+        if (next == 3 || next == 10) unlocked = KillstreakType.UavRecon;
+        else if (next == 5 || next == 12) unlocked = KillstreakType.SentryTurret;
+        else if (next == 7 || next == 14) unlocked = KillstreakType.AirStrike;
+
+        if (unlocked != KillstreakType.None)
+        {
+            int bit = 1 << ((int)unlocked - 1);
+            AvailableStreaksMask.Value |= bit;
+            Score.Value += 50; // Bonus streak points
+            NotifyKillstreakUnlockedRpc((int)unlocked, next);
+        }
+    }
+
+    [Rpc(SendTo.Everyone)]
+    private void NotifyKillstreakUnlockedRpc(int streakTypeInt, int streakCount)
+    {
+        if (!IsLocalHuman) return;
+
+        KillstreakType type = (KillstreakType)streakTypeInt;
+        string name = type == KillstreakType.AirStrike
+            ? "FRAPPE AÉRIENNE FURTIVE"
+            : (type == KillstreakType.SentryTurret ? "TOURELLE SENTINELLE AUTO" : "DRONE UAV RECON");
+
+        string key = GameSettings.GetKeyDisplayLabel(BindableAction.ActivateKillstreak);
+        ProceduralAudio.Play2D(ProceduralAudio.StreakReadyChime, 0.85f, 0.01f);
+
+        if (EventManager.Instance != null)
+        {
+            EventManager.Instance.Raise(new KillstreakBannerEvent
+            {
+                eTitle = $"SÉRIE DE {streakCount} KILLS — {name} PRÊT !",
+                eSubtitle = $"APPUYEZ SUR [{key}] POUR DÉPLOYER",
+                eIsAlert = false
+            });
+        }
     }
 
     [Rpc(SendTo.Everyone)]

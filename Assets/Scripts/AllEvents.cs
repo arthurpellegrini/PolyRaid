@@ -77,6 +77,19 @@ public class PlayerRespawnCountdownEvent : SDD.Events.Event
     public float eRemainingSeconds { get; set; }
     public string eKillerName { get; set; }
 }
+
+public class PlayerKillstreakStateEvent : SDD.Events.Event
+{
+    public int eCurrentStreak { get; set; }
+    public int eAvailableMask { get; set; }
+}
+
+public class KillstreakBannerEvent : SDD.Events.Event
+{
+    public string eTitle { get; set; }
+    public string eSubtitle { get; set; }
+    public bool eIsAlert { get; set; }
+}
 #endregion
 
 #region MenuManager Events

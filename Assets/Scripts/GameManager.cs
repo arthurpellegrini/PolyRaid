@@ -44,6 +44,7 @@ public class GameManager : Manager<GameManager>
 
     private readonly List<NetworkObject> _spawnedBots = new List<NetworkObject>();
     private Coroutine _botSpawnCoroutine;
+    private int _nextSentryTurretId = 1;
 
     private int _lastFrameIndex;
     private readonly float[] _frameDeltaTimeArray = new float[30];
@@ -256,7 +257,206 @@ public class GameManager : Manager<GameManager>
         _matchConcluded = false;
         _gameState = GameState.Playing;
         SetTimeScale(1f);
+        UavDroneController.ClearAllDrones();
+        SentryTurretController.ClearAllTurrets();
         EventManager.Instance.Raise(new GameResumeEvent());
+    }
+    #endregion
+
+    #region Killstreak Network Orchestration (CoD Style: UAV / Sentry / AirStrike)
+    public void TryActivateKillstreakServer(PlayerNetworkHealth caller, int preferredSlot, Vector3 aimOrigin, Vector3 aimForward)
+    {
+        if (!IsServer || _matchConcluded || caller == null || !caller.IsSpawned || caller.IsPlayerDead) return;
+
+        KillstreakType chosen = caller.PickStreakToActivate(preferredSlot);
+        if (chosen == KillstreakType.None) return;
+        if (!caller.ConsumeStreakServer(chosen)) return;
+
+        ulong ownerId = caller.NetworkObjectId;
+        string ownerName = caller.DisplayName;
+
+        if (chosen == KillstreakType.UavRecon)
+        {
+            SpawnUavStreakRpc(ownerId, ownerName, caller.transform.position);
+        }
+        else if (chosen == KillstreakType.SentryTurret)
+        {
+            Vector3 flatFwd = new Vector3(aimForward.x, 0f, aimForward.z);
+            if (flatFwd.sqrMagnitude < 0.01f) flatFwd = caller.transform.forward;
+            flatFwd.Normalize();
+
+            Vector3 candidate = caller.transform.position + flatFwd * 1.95f;
+            if (Physics.Raycast(candidate + Vector3.up * 2.2f, Vector3.down, out RaycastHit gHit, 6.0f, ~0, QueryTriggerInteraction.Ignore))
+            {
+                candidate = gHit.point;
+            }
+            float yaw = Quaternion.LookRotation(flatFwd, Vector3.up).eulerAngles.y;
+            int tId = _nextSentryTurretId++;
+            SpawnSentryStreakRpc(tId, ownerId, ownerName, candidate, yaw);
+        }
+        else if (chosen == KillstreakType.AirStrike)
+        {
+            Vector3 strikeTarget = ResolveAirStrikePoint(caller, aimOrigin, aimForward);
+            Vector3 flatDir = new Vector3(aimForward.x, 0f, aimForward.z);
+            if (flatDir.sqrMagnitude < 0.01f) flatDir = caller.transform.forward;
+            LaunchAirStrikeStreakRpc(ownerId, ownerName, strikeTarget, flatDir.normalized);
+        }
+    }
+
+    private Vector3 ResolveAirStrikePoint(PlayerNetworkHealth caller, Vector3 aimOrigin, Vector3 aimForward)
+    {
+        if (aimForward.sqrMagnitude > 0.01f)
+        {
+            RaycastHit[] hits = Physics.RaycastAll(aimOrigin, aimForward.normalized, 95f, ~0, QueryTriggerInteraction.Ignore);
+            Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
+            for (int i = 0; i < hits.Length; i++)
+            {
+                if (hits[i].transform == null || hits[i].transform.root == caller.transform.root) continue;
+                Vector3 pt = hits[i].point;
+                if (Physics.Raycast(pt + Vector3.up * 1.5f, Vector3.down, out RaycastHit floorHit, 25f, ~0, QueryTriggerInteraction.Ignore))
+                {
+                    pt.y = floorHit.point.y;
+                }
+                return pt;
+            }
+        }
+
+        // Fallback if player aimed into open sky: lock onto nearest enemy sector
+        PlayerNetworkHealth[] all = FindObjectsByType<PlayerNetworkHealth>();
+        PlayerNetworkHealth closestEnemy = null;
+        float bestDist = float.MaxValue;
+        for (int i = 0; i < all.Length; i++)
+        {
+            if (all[i] == null || !all[i].IsSpawned || all[i].IsPlayerDead) continue;
+            if (all[i].NetworkObjectId == caller.NetworkObjectId) continue;
+            float d = Vector3.Distance(caller.transform.position, all[i].transform.position);
+            if (d < bestDist)
+            {
+                bestDist = d;
+                closestEnemy = all[i];
+            }
+        }
+
+        return closestEnemy != null ? closestEnemy.transform.position : caller.transform.position + caller.transform.forward * 14f;
+    }
+
+    [Rpc(SendTo.Everyone)]
+    private void SpawnUavStreakRpc(ulong ownerNetObjId, string ownerName, Vector3 centerPos)
+    {
+        bool friendly = IsOwnedByLocalHuman(ownerNetObjId);
+        UavDroneController.Spawn(ownerNetObjId, centerPos, friendly);
+
+        if (EventManager.Instance != null)
+        {
+            EventManager.Instance.Raise(new KillstreakBannerEvent
+            {
+                eTitle = friendly ? "DRONE UAV RECON ACTIF (20S)" : $"DRONE UAV ENNEMI — {ownerName.ToUpperInvariant()}",
+                eSubtitle = friendly ? "CIBLES RÉVÉLÉES SUR LE RADAR + VITESSE ACCRUE" : "VOTRE POSITION EST BALAYÉE PAR LE RADAR",
+                eIsAlert = !friendly
+            });
+        }
+    }
+
+    [Rpc(SendTo.Everyone)]
+    private void SpawnSentryStreakRpc(int turretId, ulong ownerNetObjId, string ownerName, Vector3 groundPos, float yaw)
+    {
+        bool friendly = IsOwnedByLocalHuman(ownerNetObjId);
+        SentryTurretController.Spawn(turretId, ownerNetObjId, ownerName, groundPos, yaw, friendly);
+
+        if (EventManager.Instance != null)
+        {
+            EventManager.Instance.Raise(new KillstreakBannerEvent
+            {
+                eTitle = friendly ? "TOURELLE SENTINELLE DÉPLOYÉE" : $"ALERTE : TOURELLE DÉPLOYÉE PAR {ownerName.ToUpperInvariant()}",
+                eSubtitle = friendly ? "COUVERTURE AUTOMATIQUE ACTIVE (30S)" : "DÉTRUISEZ-LA OU RESTEZ À COUVERT",
+                eIsAlert = !friendly
+            });
+        }
+    }
+
+    [Rpc(SendTo.Everyone)]
+    private void LaunchAirStrikeStreakRpc(ulong ownerNetObjId, string ownerName, Vector3 strikePoint, Vector3 approachDir)
+    {
+        bool friendly = IsOwnedByLocalHuman(ownerNetObjId);
+        AirStrikeSequence.Launch(ownerNetObjId, strikePoint, approachDir, IsServer);
+
+        if (EventManager.Instance != null)
+        {
+            EventManager.Instance.Raise(new KillstreakBannerEvent
+            {
+                eTitle = friendly ? "FRAPPE AÉRIENNE FURTIVE EN APPROCHE" : $"ALERTE : FRAPPE AÉRIENNE DE {ownerName.ToUpperInvariant()} !",
+                eSubtitle = friendly ? "IMPACT SUR LA ZONE DÉSIGNÉE" : "METTEZ-VOUS À L'ABRI DANS UN BÂTIMENT !",
+                eIsAlert = !friendly
+            });
+        }
+    }
+
+    private static bool IsOwnedByLocalHuman(ulong ownerNetObjId)
+    {
+        PlayerNetworkHealth hp = PlayerNetworkHealth.ResolveParticipantByNetObjId(ownerNetObjId);
+        return hp != null && hp.IsLocalHuman;
+    }
+
+    public void BroadcastSentryShotServer(int turretId, Vector3 targetPoint)
+    {
+        if (!IsServer) return;
+        SyncSentryShotRpc(turretId, targetPoint);
+    }
+
+    [Rpc(SendTo.Everyone)]
+    private void SyncSentryShotRpc(int turretId, Vector3 targetPoint)
+    {
+        SentryTurretController t = SentryTurretController.GetById(turretId);
+        if (t != null) t.PlayShotVisualLocal(targetPoint);
+    }
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)]
+    public void DealTurretDamageRpc(int turretId, int damage, ulong attackerNetObjId)
+    {
+        DamageSentryTurretServer(turretId, damage, attackerNetObjId);
+    }
+
+    public void DamageSentryTurretServer(int turretId, int damage, ulong attackerNetObjId)
+    {
+        if (!IsServer) return;
+        SentryTurretController t = SentryTurretController.GetById(turretId);
+        if (t == null || t.IsDestroyed) return;
+        if (t.OwnerNetObjId == attackerNetObjId) return;
+
+        bool destroyed = t.ApplyServerDamage(damage);
+        if (destroyed)
+        {
+            PlayerNetworkHealth attacker = PlayerNetworkHealth.ResolveParticipantByNetObjId(attackerNetObjId);
+            if (attacker != null)
+            {
+                attacker.Score.Value += 75;
+            }
+            DestroySentryTurretServer(turretId, true);
+        }
+        else
+        {
+            SyncSentryHpRpc(turretId, t.CurrentHp);
+        }
+    }
+
+    [Rpc(SendTo.Everyone)]
+    private void SyncSentryHpRpc(int turretId, int currentHp)
+    {
+        SentryTurretController t = SentryTurretController.GetById(turretId);
+        if (t != null && !IsServer) t.ApplyHitStateLocal(currentHp);
+    }
+
+    public void DestroySentryTurretServer(int turretId, bool playExplosion)
+    {
+        if (!IsServer) return;
+        DestroySentryRpc(turretId, playExplosion);
+    }
+
+    [Rpc(SendTo.Everyone)]
+    private void DestroySentryRpc(int turretId, bool playExplosion)
+    {
+        SentryTurretController t = SentryTurretController.GetById(turretId);
+        if (t != null) t.ExplodeAndDestroyLocal(playExplosion);
     }
     #endregion
 
@@ -401,6 +601,8 @@ public class GameManager : Manager<GameManager>
                 Destroy(botNo.gameObject);
             }
         }
+        UavDroneController.ClearAllDrones();
+        SentryTurretController.ClearAllTurrets();
         _spawnedBots.Clear();
     }
     #endregion
