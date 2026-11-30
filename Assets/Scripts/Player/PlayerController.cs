@@ -82,6 +82,10 @@ namespace Player
 
         private bool _isCrouching;
         public bool IsCrouching => _isCrouching;
+        public bool IsLocalHuman => IsOwner && NetworkObject != null && NetworkObject.IsPlayerObject && (_networkHealth == null || !_networkHealth.IsBot.Value);
+        public Animator CharacterAnimator => _animator;
+        public int AnimVelXHash => _xVelHash;
+        public int AnimVelYHash => _yVelHash;
 
         private int _grenadesRemaining = MaxGrenadesPerLife;
         private float _nextGrenadeTime;
@@ -140,13 +144,17 @@ namespace Player
             // Disable noisy/broken legacy Cinemachine 3rdPersonFollow & Perlin on PlayerFollowCamera
             DisableLegacyCinemachineRig();
 
-            if (!IsOwner)
+            if (!IsLocalHuman)
             {
                 if (_playerInput != null) _playerInput.enabled = false;
                 if (_weapon != null)
                 {
                     _weapon.InitializeForPlayer(this, false);
                     _weapon.ApplyExternalWeaponVisual((WeaponType)NetworkActiveWeapon.Value);
+                }
+                if (_networkHealth != null && _networkHealth.IsBot.Value)
+                {
+                    ApplyBotSuitAccentTint();
                 }
                 ApplyOwnerVisibilityAndDeadState(_networkHealth != null && _networkHealth.IsPlayerDead);
                 return;
@@ -177,7 +185,7 @@ namespace Player
         public override void OnNetworkDespawn()
         {
             NetworkActiveWeapon.OnValueChanged -= OnNetworkWeaponChanged;
-            if (IsOwner)
+            if (IsLocalHuman)
             {
                 RestoreMainCameraBrain();
             }
@@ -186,7 +194,7 @@ namespace Player
 
         public override void OnDestroy()
         {
-            if (IsOwner)
+            if (IsLocalHuman)
             {
                 RestoreMainCameraBrain();
             }
@@ -195,7 +203,7 @@ namespace Player
 
         private void OnNetworkWeaponChanged(int previousValue, int newValue)
         {
-            if (IsOwner || _weapon == null) return;
+            if (IsLocalHuman || _weapon == null) return;
             _weapon.ApplyExternalWeaponVisual((WeaponType)newValue);
         }
 
@@ -279,6 +287,28 @@ namespace Player
             }
         }
 
+        private void ApplyBotSuitAccentTint()
+        {
+            CacheCharacterRenderers();
+            Material crimsonMat = Resources.Load<Material>("Materials/M_Red");
+            for (int i = 0; i < _bodyRenderers.Count; i++)
+            {
+                Renderer r = _bodyRenderers[i];
+                if (r == null) continue;
+                MaterialPropertyBlock mpb = new MaterialPropertyBlock();
+                r.GetPropertyBlock(mpb);
+                mpb.SetColor("_BaseColor", new Color(1.0f, 0.55f, 0.55f, 1f));
+                mpb.SetColor("_Color", new Color(1.0f, 0.55f, 0.55f, 1f));
+                r.SetPropertyBlock(mpb);
+                if (crimsonMat != null && r.sharedMaterials != null && r.sharedMaterials.Length > 1)
+                {
+                    Material[] mats = r.sharedMaterials;
+                    mats[mats.Length - 1] = crimsonMat;
+                    r.sharedMaterials = mats;
+                }
+            }
+        }
+
         public void ApplyOwnerVisibilityAndDeadState(bool isDead)
         {
             CacheCharacterRenderers();
@@ -290,7 +320,7 @@ namespace Player
                 r.enabled = !isDead;
                 if (!isDead)
                 {
-                    r.shadowCastingMode = IsOwner ? ShadowCastingMode.ShadowsOnly : ShadowCastingMode.On;
+                    r.shadowCastingMode = IsLocalHuman ? ShadowCastingMode.ShadowsOnly : ShadowCastingMode.On;
                 }
             }
 
@@ -299,7 +329,7 @@ namespace Player
                 Renderer r = _weaponRenderers[i];
                 if (r == null) continue;
                 r.enabled = !isDead;
-                if (!isDead && IsOwner)
+                if (!isDead && IsLocalHuman)
                 {
                     r.shadowCastingMode = ShadowCastingMode.Off;
                 }
@@ -332,7 +362,7 @@ namespace Player
 
         public void RefillLoadoutLocal()
         {
-            if (!IsOwner) return;
+            if (!IsLocalHuman) return;
             _grenadesRemaining = MaxGrenadesPerLife;
             if (EventManager.Instance != null)
             {
@@ -357,7 +387,7 @@ namespace Player
 
         private void Update()
         {
-            if (!IsOwner) return;
+            if (!IsLocalHuman) return;
 
             bool isAlive = _networkHealth == null || !_networkHealth.IsPlayerDead;
             bool canAct = GameManager.Instance != null && GameManager.Instance.IsPlaying && isAlive;
@@ -387,7 +417,7 @@ namespace Player
 
         private void LateUpdate()
         {
-            if (!IsOwner) return;
+            if (!IsLocalHuman) return;
 
             bool isAlive = _networkHealth == null || !_networkHealth.IsPlayerDead;
             bool canLook = GameManager.Instance != null && GameManager.Instance.IsPlaying && isAlive;
@@ -420,6 +450,12 @@ namespace Player
             }
         }
 
+        public void SetBotCrouchServer(bool crouching)
+        {
+            if (!IsServer) return;
+            SetCrouchState(crouching);
+        }
+
         private void SetCrouchState(bool crouching)
         {
             _isCrouching = crouching;
@@ -429,7 +465,7 @@ namespace Player
                 _controller.center = new Vector3(0f, crouching ? CrouchingCenterY : StandingCenterY, 0f);
             }
 
-            if (IsOwner && EventManager.Instance != null)
+            if (IsLocalHuman && EventManager.Instance != null)
             {
                 EventManager.Instance.Raise(new PlayerCrouchChangedEvent { eIsCrouching = crouching });
             }
@@ -600,6 +636,25 @@ namespace Player
         }
 
         #region Combat VFX & Grenade Replication RPCs
+        public void SetBotWeaponServer(WeaponType type)
+        {
+            if (!IsServer) return;
+            NetworkActiveWeapon.Value = (int)type;
+            if (_weapon != null) _weapon.ApplyExternalWeaponVisual(type);
+        }
+
+        public void TriggerBotShotEffectsServer(Vector3 endPoint, WeaponType type)
+        {
+            if (!IsServer) return;
+            BroadcastWeaponShotRpc(endPoint, (int)type);
+        }
+
+        public void TriggerBotGrenadeServer(Vector3 origin, Vector3 velocity)
+        {
+            if (!IsServer) return;
+            SpawnThrownGrenadeRpc(origin, velocity, NetworkObjectId);
+        }
+
         [Rpc(SendTo.Server)]
         public void ReportWeaponShotRpc(Vector3 endPoint, int weaponType)
         {
@@ -609,7 +664,7 @@ namespace Player
         [Rpc(SendTo.Everyone)]
         private void BroadcastWeaponShotRpc(Vector3 endPoint, int weaponType)
         {
-            if (IsOwner || _weapon == null) return;
+            if (IsLocalHuman || _weapon == null) return;
             _weapon.PlayRemoteShotEffects(endPoint, (WeaponType)weaponType);
         }
 
@@ -617,13 +672,13 @@ namespace Player
         private void ThrowGrenadeRpc(Vector3 origin, Vector3 velocity)
         {
             if (_networkHealth != null && _networkHealth.IsPlayerDead) return;
-            SpawnThrownGrenadeRpc(origin, velocity, OwnerClientId);
+            SpawnThrownGrenadeRpc(origin, velocity, NetworkObjectId);
         }
 
         [Rpc(SendTo.Everyone)]
-        private void SpawnThrownGrenadeRpc(Vector3 origin, Vector3 velocity, ulong throwerId)
+        private void SpawnThrownGrenadeRpc(Vector3 origin, Vector3 velocity, ulong throwerNetObjId)
         {
-            GrenadeProjectile.Spawn(origin, velocity, throwerId, IsServer);
+            GrenadeProjectile.Spawn(origin, velocity, throwerNetObjId, IsServer);
         }
         #endregion
 

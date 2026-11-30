@@ -8,7 +8,7 @@ public class GrenadeProjectile : MonoBehaviour
     private const float ExplosionRadius = 6.5f;
     private const int MaxExplosionDamage = 110;
 
-    private ulong _throwerClientId;
+    private ulong _throwerNetObjId;
     private bool _serverAuthoritative;
     private bool _exploded;
     private float _spawnTime;
@@ -16,7 +16,7 @@ public class GrenadeProjectile : MonoBehaviour
     private Renderer _ledRenderer;
     private Material _ledMaterial;
 
-    public static GrenadeProjectile Spawn(Vector3 position, Vector3 velocity, ulong throwerClientId, bool isServerAuthority)
+    public static GrenadeProjectile Spawn(Vector3 position, Vector3 velocity, ulong throwerNetObjId, bool isServerAuthority)
     {
         GameObject go = GameObject.CreatePrimitive(PrimitiveType.Sphere);
         go.name = "FragGrenade";
@@ -58,7 +58,7 @@ public class GrenadeProjectile : MonoBehaviour
         led.transform.localScale = new Vector3(0.45f, 0.35f, 0.45f);
 
         GrenadeProjectile proj = go.AddComponent<GrenadeProjectile>();
-        proj._throwerClientId = throwerClientId;
+        proj._throwerNetObjId = throwerNetObjId;
         proj._serverAuthoritative = isServerAuthority;
         proj._spawnTime = Time.time;
         proj._nextBeepTime = Time.time + 0.15f;
@@ -122,22 +122,20 @@ public class GrenadeProjectile : MonoBehaviour
 
     private void ApplyServerBlastDamage(Vector3 blastCenter)
     {
-        if (NetworkManager.Singleton.ConnectedClientsList == null) return;
-
-        foreach (NetworkClient client in NetworkManager.Singleton.ConnectedClientsList)
+        PlayerNetworkHealth[] participants = FindObjectsByType<PlayerNetworkHealth>();
+        for (int i = 0; i < participants.Length; i++)
         {
-            if (client.PlayerObject == null) continue;
-            PlayerNetworkHealth hp = client.PlayerObject.GetComponent<PlayerNetworkHealth>();
-            if (hp == null || hp.IsPlayerDead) continue;
+            PlayerNetworkHealth hp = participants[i];
+            if (hp == null || !hp.IsSpawned || hp.IsPlayerDead) continue;
 
-            Vector3 targetChest = client.PlayerObject.transform.position + Vector3.up * 1.0f;
+            Vector3 targetChest = hp.transform.position + Vector3.up * 1.0f;
             float dist = Vector3.Distance(blastCenter, targetChest);
             if (dist > ExplosionRadius) continue;
 
-            // Check wall occlusion (ignore player layer if hit is the target player itself)
+            // Check wall occlusion
             if (Physics.Linecast(blastCenter, targetChest, out RaycastHit hit, ~0, QueryTriggerInteraction.Ignore))
             {
-                if (hit.transform.root != client.PlayerObject.transform.root)
+                if (hit.transform.root != hp.transform.root)
                 {
                     continue;
                 }
@@ -145,7 +143,7 @@ public class GrenadeProjectile : MonoBehaviour
 
             float falloff = 1f - Mathf.Clamp01(dist / ExplosionRadius);
             int damage = Mathf.RoundToInt(Mathf.Lerp(22f, MaxExplosionDamage, falloff * falloff));
-            hp.ApplyDamageServer(damage, _throwerClientId, "GRENADE", false, targetChest);
+            hp.ApplyDamageServer(damage, _throwerNetObjId, "GRENADE", false, targetChest);
         }
     }
 

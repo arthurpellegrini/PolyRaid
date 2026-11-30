@@ -22,6 +22,14 @@ public enum WeaponType
     FR_F2 = 3
 }
 
+public enum BotDifficulty
+{
+    Easy = 0,
+    Normal = 1,
+    Hard = 2,
+    Veteran = 3
+}
+
 public enum PlayerState
 {
     Iddle,

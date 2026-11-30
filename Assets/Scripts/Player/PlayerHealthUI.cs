@@ -33,7 +33,7 @@ public class PlayerHealthUI : MonoBehaviour
         rt.anchorMax = new Vector2(0.5f, 0.5f);
         rt.pivot = new Vector2(0.5f, 0.5f);
         rt.anchoredPosition = new Vector2(0f, 0.24f);
-        rt.sizeDelta = new Vector2(260f, 44f);
+        rt.sizeDelta = new Vector2(280f, 44f);
         rt.localScale = new Vector3(0.01f, 0.01f, 0.01f);
 
         _nameTag = go.GetComponent<TextMeshProUGUI>();
@@ -50,9 +50,9 @@ public class PlayerHealthUI : MonoBehaviour
     {
         if (playerNetworkHealth == null || HeathUI == null) return;
 
-        // Never show local player's own overhead bar in FPS view, or while dead
+        // Show overhead health + callsign for all remote humans AND all AI bots, never on local FPS camera
         bool shouldShow = playerNetworkHealth.IsSpawned &&
-                          !playerNetworkHealth.IsOwner &&
+                          !playerNetworkHealth.IsLocalHuman &&
                           !playerNetworkHealth.IsPlayerDead;
 
         if (_worldCanvas != null && _worldCanvas.enabled != shouldShow)
@@ -75,6 +75,7 @@ public class PlayerHealthUI : MonoBehaviour
         if (_nameTag != null)
         {
             _nameTag.text = playerNetworkHealth.DisplayName;
+            _nameTag.color = playerNetworkHealth.IsBot.Value ? Palette.CombatAmber : Palette.NeutralLight;
         }
 
         Camera mainCam = Camera.main;

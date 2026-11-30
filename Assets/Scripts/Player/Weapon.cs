@@ -392,8 +392,8 @@ public class Weapon : MonoBehaviour
                 bool isHeadshot = (hit.point.y - victimHealth.transform.position.y) >= headThreshold;
                 int finalDamage = isHeadshot ? _currentSpec.Damage * 2 : _currentSpec.Damage;
 
-                ulong attackerId = NetworkManager.Singleton != null ? NetworkManager.Singleton.LocalClientId : ulong.MaxValue;
-                victimHealth.DealDamageRpc(finalDamage, attackerId, _currentSpec.ShortFeedName, isHeadshot);
+                ulong attackerNetObjId = _ownerController != null ? _ownerController.NetworkObjectId : ulong.MaxValue;
+                victimHealth.DealDamageRpc(finalDamage, attackerNetObjId, _currentSpec.ShortFeedName, isHeadshot);
             }
             else
             {

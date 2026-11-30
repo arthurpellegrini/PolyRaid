@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections;
+using System.Collections.Generic;
 using SDD.Events;
 using Unity.Netcode;
 using Unity.Netcode.Transports.UTP;
@@ -9,6 +10,16 @@ public class GameManager : Manager<GameManager>
 {
     public const int TargetKills = 15;
     public const float DefaultMatchSeconds = 180f;
+
+    private static readonly string[] BotCallsigns =
+    {
+        "[BOT] Viper",
+        "[BOT] Spectre",
+        "[BOT] Ghost",
+        "[BOT] Titan",
+        "[BOT] Nova",
+        "[BOT] Reaper"
+    };
 
     private GameState _gameState = GameState.Menu;
     public GameState CurrentState => _gameState;
@@ -30,6 +41,9 @@ public class GameManager : Manager<GameManager>
     private bool _isStartingSession;
     private string _currentJoinCode = string.Empty;
     public string CurrentJoinCode => _currentJoinCode;
+
+    private readonly List<NetworkObject> _spawnedBots = new List<NetworkObject>();
+    private Coroutine _botSpawnCoroutine;
 
     private int _lastFrameIndex;
     private readonly float[] _frameDeltaTimeArray = new float[30];
@@ -183,20 +197,17 @@ public class GameManager : Manager<GameManager>
         int bestKills = 0;
         int bestScore = 0;
 
-        if (NetworkManager.Singleton != null && NetworkManager.Singleton.ConnectedClientsList != null)
+        PlayerNetworkHealth[] participants = FindObjectsByType<PlayerNetworkHealth>();
+        for (int i = 0; i < participants.Length; i++)
         {
-            foreach (NetworkClient client in NetworkManager.Singleton.ConnectedClientsList)
-            {
-                if (client.PlayerObject == null) continue;
-                PlayerNetworkHealth hp = client.PlayerObject.GetComponent<PlayerNetworkHealth>();
-                if (hp == null) continue;
+            PlayerNetworkHealth hp = participants[i];
+            if (hp == null || !hp.IsSpawned) continue;
 
-                if (hp.Kills.Value > bestKills || (hp.Kills.Value == bestKills && hp.Score.Value >= bestScore))
-                {
-                    bestKills = hp.Kills.Value;
-                    bestScore = hp.Score.Value;
-                    bestName = hp.DisplayName;
-                }
+            if (hp.Kills.Value > bestKills || (hp.Kills.Value == bestKills && hp.Score.Value >= bestScore))
+            {
+                bestKills = hp.Kills.Value;
+                bestScore = hp.Score.Value;
+                bestName = hp.DisplayName;
             }
         }
 
@@ -226,16 +237,13 @@ public class GameManager : Manager<GameManager>
         _matchConcluded = false;
         _networkTimer.Value = _GameOverDuration;
 
-        if (NetworkManager.Singleton != null && NetworkManager.Singleton.ConnectedClientsList != null)
+        PlayerNetworkHealth[] participants = FindObjectsByType<PlayerNetworkHealth>();
+        for (int i = 0; i < participants.Length; i++)
         {
-            foreach (NetworkClient client in NetworkManager.Singleton.ConnectedClientsList)
+            PlayerNetworkHealth hp = participants[i];
+            if (hp != null && hp.IsSpawned)
             {
-                if (client.PlayerObject == null) continue;
-                PlayerNetworkHealth hp = client.PlayerObject.GetComponent<PlayerNetworkHealth>();
-                if (hp != null)
-                {
-                    hp.ResetForNewMatchServer();
-                }
+                hp.ResetForNewMatchServer();
             }
         }
 
@@ -249,6 +257,151 @@ public class GameManager : Manager<GameManager>
         _gameState = GameState.Playing;
         SetTimeScale(1f);
         EventManager.Instance.Raise(new GameResumeEvent());
+    }
+    #endregion
+
+    #region AI Bots Management (Server-Authoritative)
+    private IEnumerator SpawnInitialBotsCoroutine()
+    {
+        // Wait 1 frame so LevelManager.OnNetworkSpawn has instantiated the arena & populated SpawnPoints
+        yield return null;
+        _botSpawnCoroutine = null;
+
+        if (NetworkManager.Singleton == null || !NetworkManager.Singleton.IsServer || !NetworkManager.Singleton.IsListening)
+        {
+            yield break;
+        }
+
+        int botCount = MenuManager.Instance != null ? MenuManager.Instance.BotCount : 4;
+        BotDifficulty diff = MenuManager.Instance != null ? MenuManager.Instance.SelectedBotDifficulty : BotDifficulty.Normal;
+        SyncArenaBotsServer(botCount, diff);
+    }
+
+    public void SyncArenaBotsServer(int desiredBotCount, BotDifficulty difficulty)
+    {
+        if (NetworkManager.Singleton == null || !NetworkManager.Singleton.IsServer || !NetworkManager.Singleton.IsListening)
+        {
+            return;
+        }
+
+        int targetCount = Mathf.Clamp(desiredBotCount, 0, 6);
+        _spawnedBots.RemoveAll(b => b == null || !b.IsSpawned);
+
+        while (_spawnedBots.Count > targetCount)
+        {
+            int lastIdx = _spawnedBots.Count - 1;
+            NetworkObject botNo = _spawnedBots[lastIdx];
+            _spawnedBots.RemoveAt(lastIdx);
+            if (botNo != null && botNo.IsSpawned)
+            {
+                botNo.Despawn(true);
+            }
+            else if (botNo != null)
+            {
+                Destroy(botNo.gameObject);
+            }
+        }
+
+        while (_spawnedBots.Count < targetCount)
+        {
+            SpawnSingleBotServer(_spawnedBots.Count, difficulty);
+        }
+
+        UpdateActiveBotsDifficulty(difficulty);
+    }
+
+    public void UpdateActiveBotsDifficulty(BotDifficulty difficulty)
+    {
+        if (NetworkManager.Singleton == null || !NetworkManager.Singleton.IsServer) return;
+
+        for (int i = 0; i < _spawnedBots.Count; i++)
+        {
+            NetworkObject botNo = _spawnedBots[i];
+            if (botNo == null || !botNo.IsSpawned) continue;
+            BotController ai = botNo.GetComponent<BotController>();
+            if (ai != null) ai.SetDifficulty(difficulty);
+        }
+    }
+
+    private void SpawnSingleBotServer(int callsignIndex, BotDifficulty difficulty)
+    {
+        if (NetworkManager.Singleton == null || NetworkManager.Singleton.NetworkConfig == null) return;
+        GameObject playerPrefab = NetworkManager.Singleton.NetworkConfig.PlayerPrefab;
+        if (playerPrefab == null) return;
+
+        Transform spawn = LevelManager.Instance != null ? LevelManager.Instance.GetBestSpawnPoint(ulong.MaxValue) : null;
+        Vector3 spawnPos = spawn != null ? spawn.position : new Vector3((callsignIndex + 1) * 2.5f, 1.5f, 0f);
+        Quaternion spawnRot = spawn != null
+            ? Quaternion.Euler(0f, spawn.rotation.eulerAngles.y, 0f)
+            : Quaternion.Euler(0f, callsignIndex * 60f, 0f);
+
+        // Ensure bots never overlap an existing participant on maps with fewer spawn points than bots
+        PlayerNetworkHealth[] existing = FindObjectsByType<PlayerNetworkHealth>();
+        for (int i = 0; i < existing.Length; i++)
+        {
+            if (existing[i] == null || !existing[i].IsSpawned) continue;
+            if ((existing[i].transform.position - spawnPos).sqrMagnitude < 1.8f)
+            {
+                float angleRad = (callsignIndex * 67f) * Mathf.Deg2Rad;
+                spawnPos += new Vector3(Mathf.Cos(angleRad) * 1.65f, 0f, Mathf.Sin(angleRad) * 1.65f);
+                break;
+            }
+        }
+
+        GameObject botGo = Instantiate(playerPrefab, spawnPos, spawnRot);
+        botGo.name = $"Bot_{callsignIndex + 1}";
+
+        PlayerNetworkHealth hp = botGo.GetComponent<PlayerNetworkHealth>();
+        if (hp != null)
+        {
+            string callsign = BotCallsigns[callsignIndex % BotCallsigns.Length];
+            hp.ConfigureAsBotBeforeSpawn(callsign);
+        }
+
+        NetworkObject botNo = botGo.GetComponent<NetworkObject>();
+        if (botNo == null)
+        {
+            Destroy(botGo);
+            return;
+        }
+
+        botNo.Spawn(true);
+
+        Player.PlayerController pc = botGo.GetComponent<Player.PlayerController>();
+        if (pc != null)
+        {
+            pc.TeleportTo(spawnPos, spawnRot);
+        }
+
+        BotController botAi = botGo.AddComponent<BotController>();
+        botAi.InitializeServer(difficulty);
+
+        _spawnedBots.Add(botNo);
+    }
+
+    private void DespawnAllBotsServer()
+    {
+        if (_botSpawnCoroutine != null)
+        {
+            StopCoroutine(_botSpawnCoroutine);
+            _botSpawnCoroutine = null;
+        }
+
+        bool isServerActive = NetworkManager.Singleton != null && NetworkManager.Singleton.IsServer && NetworkManager.Singleton.IsListening;
+        for (int i = 0; i < _spawnedBots.Count; i++)
+        {
+            NetworkObject botNo = _spawnedBots[i];
+            if (botNo == null) continue;
+            if (isServerActive && botNo.IsSpawned)
+            {
+                botNo.Despawn(true);
+            }
+            else
+            {
+                Destroy(botNo.gameObject);
+            }
+        }
+        _spawnedBots.Clear();
     }
     #endregion
 
@@ -285,6 +438,8 @@ public class GameManager : Manager<GameManager>
         _isStartingSession = false;
         _matchConcluded = false;
 
+        DespawnAllBotsServer();
+
         if (NetworkManager.Singleton != null && (NetworkManager.Singleton.IsListening || NetworkManager.Singleton.IsClient || NetworkManager.Singleton.IsServer))
         {
             NetworkManager.Singleton.Shutdown();
@@ -315,6 +470,8 @@ public class GameManager : Manager<GameManager>
 
         try
         {
+            DespawnAllBotsServer();
+
             if (NetworkManager.Singleton != null && NetworkManager.Singleton.IsListening)
             {
                 NetworkManager.Singleton.Shutdown();
@@ -349,6 +506,8 @@ public class GameManager : Manager<GameManager>
             _gameState = GameState.Playing;
             EventManager.Instance.Raise(new GameCreateSessionEvent());
             SetSessionInfo();
+
+            _botSpawnCoroutine = StartCoroutine(SpawnInitialBotsCoroutine());
         }
         catch (Exception e)
         {
@@ -372,6 +531,8 @@ public class GameManager : Manager<GameManager>
 
         try
         {
+            DespawnAllBotsServer();
+
             if (NetworkManager.Singleton != null && NetworkManager.Singleton.IsListening)
             {
                 NetworkManager.Singleton.Shutdown();

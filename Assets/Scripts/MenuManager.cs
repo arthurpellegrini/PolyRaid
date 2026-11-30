@@ -12,6 +12,16 @@ public class MenuManager : Manager<MenuManager>
     public const string PrefMouseSens = "POLYRAID_SENS_MULT";
     public const string PrefInvertY = "POLYRAID_INVERT_Y";
     public const string PrefMasterVol = "POLYRAID_MASTER_VOL";
+    public const string PrefBotCount = "POLYRAID_BOT_COUNT";
+    public const string PrefBotDiff = "POLYRAID_BOT_DIFF";
+
+    public static readonly string[] BotDifficultyLabels =
+    {
+        "FACILE",
+        "NORMAL",
+        "DIFFICILE",
+        "VÉTÉRAN"
+    };
 
     [Header("MenuManager")]
     [SerializeField] private GameObject mainMenuGo;
@@ -34,10 +44,13 @@ public class MenuManager : Manager<MenuManager>
 
     private GameObject _activePanel;
     private readonly List<Image> _mapPillBackgrounds = new List<Image>();
+    private readonly List<Image> _botDiffPillBackgrounds = new List<Image>();
     private TMP_InputField _playerNameInput;
+    private TMP_Text _botCountValueText;
     private TMP_Text _sensValueText;
     private TMP_Text _invertYButtonText;
     private TMP_Text _volValueText;
+    private TMP_Text _pauseBotDiffButtonText;
     private TMP_Text _pauseSessionText;
 
     public string PlayerDisplayName { get; private set; } = "Agent";
@@ -46,6 +59,8 @@ public class MenuManager : Manager<MenuManager>
     public float SensitivityMultiplier { get; private set; } = 1.0f;
     public bool InvertMouseY { get; private set; } = false;
     public float MasterVolume { get; private set; } = 0.85f;
+    public int BotCount { get; private set; } = 4;
+    public BotDifficulty SelectedBotDifficulty { get; private set; } = BotDifficulty.Normal;
 
     public int GetInputMapId()
     {
@@ -118,6 +133,8 @@ public class MenuManager : Manager<MenuManager>
         SensitivityMultiplier = Mathf.Clamp(PlayerPrefs.GetFloat(PrefMouseSens, 1.0f), 0.20f, 3.00f);
         InvertMouseY = PlayerPrefs.GetInt(PrefInvertY, 0) == 1;
         MasterVolume = Mathf.Clamp01(PlayerPrefs.GetFloat(PrefMasterVol, 0.85f));
+        BotCount = Mathf.Clamp(PlayerPrefs.GetInt(PrefBotCount, 4), 0, 6);
+        SelectedBotDifficulty = (BotDifficulty)Mathf.Clamp(PlayerPrefs.GetInt(PrefBotDiff, (int)BotDifficulty.Normal), 0, 3);
         ApplyAudioVolume();
     }
 
@@ -171,6 +188,7 @@ public class MenuManager : Manager<MenuManager>
         ApplyCursorState(shouldLockCursor);
         CheckInputFieldsToSetButtonsInteractable();
         RefreshMapPillHighlights();
+        RefreshBotUi();
     }
 
     public static void ApplyCursorState(bool lockCursor)
@@ -249,7 +267,7 @@ public class MenuManager : Manager<MenuManager>
         TMP_FontAsset font = FindSharedFont();
         RectTransform dock = CreatePanelRect("TacticalDock_MainMenu", mainMenuGo.transform,
             new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f),
-            new Vector2(0f, 16f), new Vector2(920f, 108f), Palette.SlateDark);
+            new Vector2(0f, 12f), new Vector2(920f, 148f), Palette.SlateDark);
 
         // Top accent stripe
         CreatePanelRect("AccentLine", dock,
@@ -259,11 +277,11 @@ public class MenuManager : Manager<MenuManager>
         // Row 1: Pseudo + Quick Local Mode buttons
         CreateLabel("PseudoLabel", dock, font, "PSEUDO :", 14, Palette.MutedText,
             new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f),
-            new Vector2(18f, -14f), new Vector2(85f, 32f), TextAlignmentOptions.Left);
+            new Vector2(18f, -12f), new Vector2(85f, 32f), TextAlignmentOptions.Left);
 
         _playerNameInput = CreateCompactInputField("PseudoInput", dock, font, PlayerDisplayName,
             new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f),
-            new Vector2(102f, -14f), new Vector2(185f, 32f));
+            new Vector2(102f, -12f), new Vector2(185f, 32f));
         _playerNameInput.characterLimit = 16;
         _playerNameInput.onValueChanged.AddListener(val =>
         {
@@ -274,34 +292,68 @@ public class MenuManager : Manager<MenuManager>
 
         CreateLabel("ModeBadge", dock, font, "MODE : DEATHMATCH FFA (15 KILLS · 3:00)", 13, Palette.CombatAmber,
             new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f),
-            new Vector2(304f, -14f), new Vector2(300f, 32f), TextAlignmentOptions.Left);
+            new Vector2(304f, -12f), new Vector2(300f, 32f), TextAlignmentOptions.Left);
 
         CreateActionButton("BtnHostLocal", dock, font, "HÉBERGER LOCAL", Palette.AccentCyan, Palette.SlateDark,
-            new Vector2(1f, 1f), new Vector2(-168f, -14f), new Vector2(148f, 32f), CreateLocalSessionClicked);
+            new Vector2(1f, 1f), new Vector2(-168f, -12f), new Vector2(148f, 32f), CreateLocalSessionClicked);
 
         CreateActionButton("BtnJoinLocal", dock, font, "REJOINDRE LOCAL", Palette.SurfacePanel, Palette.NeutralLight,
-            new Vector2(1f, 1f), new Vector2(-14f, -14f), new Vector2(146f, 32f), JoinLocalSessionClicked);
+            new Vector2(1f, 1f), new Vector2(-14f, -12f), new Vector2(146f, 32f), JoinLocalSessionClicked);
 
-        // Row 2: Visual Map Selector Pills (1..4)
+        // Row 2: AI Bots Count + 4 Difficulty Levels
+        CreateLabel("BotCountTitle", dock, font, "BOTS IA :", 14, Palette.MutedText,
+            new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f),
+            new Vector2(18f, -58f), new Vector2(82f, 32f), TextAlignmentOptions.Left);
+
+        CreateActionButton("BtnBotMinus", dock, font, "-", Palette.SurfacePanel, Palette.NeutralLight,
+            new Vector2(0f, 1f), new Vector2(102f, -58f), new Vector2(32f, 32f), () => AdjustBotCount(-1));
+
+        _botCountValueText = CreateLabel("BotCountValue", dock, font, FormatBotCountLabel(BotCount), 14, Palette.AccentCyan,
+            new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f),
+            new Vector2(138f, -58f), new Vector2(96f, 32f), TextAlignmentOptions.Center);
+
+        CreateActionButton("BtnBotPlus", dock, font, "+", Palette.SurfacePanel, Palette.NeutralLight,
+            new Vector2(0f, 1f), new Vector2(238f, -58f), new Vector2(32f, 32f), () => AdjustBotCount(1));
+
+        CreateLabel("BotDiffTitle", dock, font, "NIVEAU :", 14, Palette.MutedText,
+            new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f),
+            new Vector2(286f, -58f), new Vector2(78f, 32f), TextAlignmentOptions.Left);
+
+        _botDiffPillBackgrounds.Clear();
+        float diffStartX = 370f;
+        float diffPillW = 128f;
+        float diffGap = 8f;
+        for (int d = 0; d < BotDifficultyLabels.Length; d++)
+        {
+            BotDifficulty capturedDiff = (BotDifficulty)d;
+            Button diffBtn = CreateActionButton($"BotDiffPill_{d}", dock, font,
+                BotDifficultyLabels[d], Palette.SurfacePanel, Palette.NeutralLight,
+                new Vector2(0f, 1f), new Vector2(diffStartX + d * (diffPillW + diffGap), -58f), new Vector2(diffPillW, 32f),
+                () => SelectBotDifficulty(capturedDiff));
+            _botDiffPillBackgrounds.Add(diffBtn.GetComponent<Image>());
+        }
+
+        // Row 3: Visual Map Selector Pills (1..4)
         CreateLabel("MapSelectLabel", dock, font, "ARÈNE :", 14, Palette.MutedText,
             new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f),
-            new Vector2(18f, 14f), new Vector2(80f, 34f), TextAlignmentOptions.Left);
+            new Vector2(18f, 12f), new Vector2(80f, 34f), TextAlignmentOptions.Left);
 
         _mapPillBackgrounds.Clear();
         float startX = 102f;
-        float pillW = 194f;
+        float pillW = 195f;
         float gap = 8f;
         for (int i = 0; i < LevelManager.MapDisplayNames.Length; i++)
         {
             int mapId1Based = i + 1;
             Button btn = CreateActionButton($"MapPill_{mapId1Based}", dock, font,
                 LevelManager.MapDisplayNames[i], Palette.SurfacePanel, Palette.NeutralLight,
-                new Vector2(0f, 0f), new Vector2(startX + i * (pillW + gap), 14f), new Vector2(pillW, 34f),
+                new Vector2(0f, 0f), new Vector2(startX + i * (pillW + gap), 12f), new Vector2(pillW, 34f),
                 () => SelectMapPreset(mapId1Based));
             _mapPillBackgrounds.Add(btn.GetComponent<Image>());
         }
 
         RefreshMapPillHighlights();
+        RefreshBotUi();
     }
 
     private void BuildPauseTacticalDock()
@@ -311,18 +363,18 @@ public class MenuManager : Manager<MenuManager>
         TMP_FontAsset font = FindSharedFont();
         RectTransform dock = CreatePanelRect("TacticalDock_Pause", pausedMenuGo.transform,
             new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f),
-            new Vector2(0f, 20f), new Vector2(960f, 64f), Palette.SlateDark);
+            new Vector2(0f, 20f), new Vector2(1040f, 64f), Palette.SlateDark);
 
         CreatePanelRect("AccentLine", dock,
             new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 1f),
             Vector2.zero, new Vector2(0f, 3f), Palette.AccentCyan);
 
-        _pauseSessionText = CreateLabel("PauseSessionCode", dock, font, "SESSION : #---", 15, Palette.AccentCyan,
+        _pauseSessionText = CreateLabel("PauseSessionCode", dock, font, "SESSION : #---", 14, Palette.AccentCyan,
             new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f),
-            new Vector2(16f, 0f), new Vector2(165f, 36f), TextAlignmentOptions.Left);
+            new Vector2(14f, 0f), new Vector2(150f, 34f), TextAlignmentOptions.Left);
 
-        CreateActionButton("BtnCopySession", dock, font, "COPIER CODE", Palette.SurfacePanel, Palette.NeutralLight,
-            new Vector2(0f, 0.5f), new Vector2(184f, 0f), new Vector2(118f, 34f), () =>
+        CreateActionButton("BtnCopySession", dock, font, "COPIER", Palette.SurfacePanel, Palette.NeutralLight,
+            new Vector2(0f, 0.5f), new Vector2(168f, 0f), new Vector2(88f, 34f), () =>
             {
                 if (GameManager.Instance != null && !string.IsNullOrEmpty(GameManager.Instance.CurrentJoinCode))
                 {
@@ -332,32 +384,137 @@ public class MenuManager : Manager<MenuManager>
 
         // Sensitivity stepper (20% .. 300%)
         CreateActionButton("BtnSensMinus", dock, font, "-", Palette.SurfacePanel, Palette.NeutralLight,
-            new Vector2(0f, 0.5f), new Vector2(318f, 0f), new Vector2(32f, 34f), () => AdjustSensitivity(-0.15f));
+            new Vector2(0f, 0.5f), new Vector2(268f, 0f), new Vector2(30f, 34f), () => AdjustSensitivity(-0.15f));
 
-        _sensValueText = CreateLabel("SensLabel", dock, font, $"SENS : {Mathf.RoundToInt(SensitivityMultiplier * 100f)}%", 14, Palette.NeutralLight,
+        _sensValueText = CreateLabel("SensLabel", dock, font, $"SENS : {Mathf.RoundToInt(SensitivityMultiplier * 100f)}%", 13, Palette.NeutralLight,
             new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f),
-            new Vector2(354f, 0f), new Vector2(112f, 34f), TextAlignmentOptions.Center);
+            new Vector2(300f, 0f), new Vector2(102f, 34f), TextAlignmentOptions.Center);
 
         CreateActionButton("BtnSensPlus", dock, font, "+", Palette.SurfacePanel, Palette.NeutralLight,
-            new Vector2(0f, 0.5f), new Vector2(470f, 0f), new Vector2(32f, 34f), () => AdjustSensitivity(0.15f));
+            new Vector2(0f, 0.5f), new Vector2(404f, 0f), new Vector2(30f, 34f), () => AdjustSensitivity(0.15f));
 
         // Y-Axis inversion toggle
         Button invertBtn = CreateActionButton("BtnInvertY", dock, font,
             InvertMouseY ? "AXE Y : INVERSÉ" : "AXE Y : NORMAL",
-            Palette.SurfacePanel, Palette.AccentCyan,
-            new Vector2(0f, 0.5f), new Vector2(516f, 0f), new Vector2(142f, 34f), ToggleInvertY);
+            Palette.SurfacePanel, InvertMouseY ? Palette.CombatAmber : Palette.AccentCyan,
+            new Vector2(0f, 0.5f), new Vector2(446f, 0f), new Vector2(134f, 34f), ToggleInvertY);
         _invertYButtonText = invertBtn.GetComponentInChildren<TMP_Text>();
 
         // Volume stepper
         CreateActionButton("BtnVolMinus", dock, font, "-", Palette.SurfacePanel, Palette.NeutralLight,
-            new Vector2(0f, 0.5f), new Vector2(674f, 0f), new Vector2(32f, 34f), () => AdjustVolume(-0.1f));
+            new Vector2(0f, 0.5f), new Vector2(592f, 0f), new Vector2(30f, 34f), () => AdjustVolume(-0.1f));
 
-        _volValueText = CreateLabel("VolLabel", dock, font, $"VOL : {Mathf.RoundToInt(MasterVolume * 100f)}%", 14, Palette.NeutralLight,
+        _volValueText = CreateLabel("VolLabel", dock, font, $"VOL : {Mathf.RoundToInt(MasterVolume * 100f)}%", 13, Palette.NeutralLight,
             new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), new Vector2(0f, 0.5f),
-            new Vector2(710f, 0f), new Vector2(106f, 34f), TextAlignmentOptions.Center);
+            new Vector2(624f, 0f), new Vector2(96f, 34f), TextAlignmentOptions.Center);
 
         CreateActionButton("BtnVolPlus", dock, font, "+", Palette.SurfacePanel, Palette.NeutralLight,
-            new Vector2(0f, 0.5f), new Vector2(820f, 0f), new Vector2(32f, 34f), () => AdjustVolume(0.1f));
+            new Vector2(0f, 0.5f), new Vector2(722f, 0f), new Vector2(30f, 34f), () => AdjustVolume(0.1f));
+
+        // Live in-match Bot count & difficulty controls
+        CreateActionButton("BtnPauseBotMinus", dock, font, "-", Palette.SurfacePanel, Palette.NeutralLight,
+            new Vector2(0f, 0.5f), new Vector2(766f, 0f), new Vector2(28f, 34f), () => AdjustBotCount(-1));
+
+        Button pauseBotDiffBtn = CreateActionButton("BtnPauseBotDiff", dock, font,
+            FormatPauseBotSummary(), Palette.SurfacePanel, GetDifficultyAccentColor(SelectedBotDifficulty),
+            new Vector2(0f, 0.5f), new Vector2(798f, 0f), new Vector2(196f, 34f), CycleBotDifficulty);
+        _pauseBotDiffButtonText = pauseBotDiffBtn.GetComponentInChildren<TMP_Text>();
+
+        CreateActionButton("BtnPauseBotPlus", dock, font, "+", Palette.SurfacePanel, Palette.NeutralLight,
+            new Vector2(0f, 0.5f), new Vector2(998f, 0f), new Vector2(28f, 34f), () => AdjustBotCount(1));
+
+        RefreshBotUi();
+    }
+
+    public void AdjustBotCount(int delta)
+    {
+        BotCount = Mathf.Clamp(BotCount + delta, 0, 6);
+        PlayerPrefs.SetInt(PrefBotCount, BotCount);
+        RefreshBotUi();
+
+        if (GameManager.Instance != null && (GameManager.Instance.IsPlaying || GameManager.Instance.IsPaused))
+        {
+            GameManager.Instance.SyncArenaBotsServer(BotCount, SelectedBotDifficulty);
+        }
+    }
+
+    public void SelectBotDifficulty(BotDifficulty difficulty)
+    {
+        SelectedBotDifficulty = difficulty;
+        PlayerPrefs.SetInt(PrefBotDiff, (int)SelectedBotDifficulty);
+        RefreshBotUi();
+
+        if (GameManager.Instance != null)
+        {
+            GameManager.Instance.UpdateActiveBotsDifficulty(SelectedBotDifficulty);
+        }
+    }
+
+    public void CycleBotDifficulty()
+    {
+        int next = ((int)SelectedBotDifficulty + 1) % BotDifficultyLabels.Length;
+        SelectBotDifficulty((BotDifficulty)next);
+    }
+
+    private static string FormatBotCountLabel(int count)
+    {
+        if (count <= 0) return "AUCUN (0)";
+        return count == 1 ? "1 BOT" : $"{count} BOTS";
+    }
+
+    private string FormatPauseBotSummary()
+    {
+        string diffLabel = BotDifficultyLabels[Mathf.Clamp((int)SelectedBotDifficulty, 0, BotDifficultyLabels.Length - 1)];
+        return BotCount <= 0 ? "BOTS : AUCUN" : $"IA : {diffLabel} ({BotCount})";
+    }
+
+    private static Color GetDifficultyAccentColor(BotDifficulty difficulty)
+    {
+        switch (difficulty)
+        {
+            case BotDifficulty.Easy: return Palette.HealthEmerald;
+            case BotDifficulty.Hard: return Palette.CombatAmber;
+            case BotDifficulty.Veteran: return Palette.DangerCrimson;
+            default: return Palette.AccentCyan;
+        }
+    }
+
+    private void RefreshBotUi()
+    {
+        if (_botCountValueText != null)
+        {
+            _botCountValueText.text = FormatBotCountLabel(BotCount);
+            _botCountValueText.color = BotCount > 0 ? Palette.AccentCyan : Palette.MutedText;
+        }
+
+        Color activeColor = GetDifficultyAccentColor(SelectedBotDifficulty);
+        int selectedDiffIdx = Mathf.Clamp((int)SelectedBotDifficulty, 0, BotDifficultyLabels.Length - 1);
+
+        for (int i = 0; i < _botDiffPillBackgrounds.Count; i++)
+        {
+            Image bg = _botDiffPillBackgrounds[i];
+            if (bg == null) continue;
+            bool active = i == selectedDiffIdx && BotCount > 0;
+            bg.color = active ? activeColor : Palette.SurfacePanel;
+            TMP_Text label = bg.GetComponentInChildren<TMP_Text>();
+            if (label != null)
+            {
+                if (active)
+                {
+                    label.color = SelectedBotDifficulty == BotDifficulty.Veteran ? Palette.NeutralLight : Palette.SlateDark;
+                }
+                else
+                {
+                    label.color = BotCount > 0 ? Palette.NeutralLight : Palette.MutedText;
+                }
+            }
+        }
+
+        if (_pauseBotDiffButtonText != null)
+        {
+            _pauseBotDiffButtonText.text = FormatPauseBotSummary();
+            _pauseBotDiffButtonText.color = BotCount > 0 ? activeColor : Palette.MutedText;
+        }
     }
 
     private void AdjustSensitivity(float delta)

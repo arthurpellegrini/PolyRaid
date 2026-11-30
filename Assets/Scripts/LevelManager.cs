@@ -133,14 +133,27 @@ public class LevelManager : Manager<LevelManager>
 
     public Transform GetRandomSpawn()
     {
-        ulong localId = NetworkManager.Singleton != null ? NetworkManager.Singleton.LocalClientId : ulong.MaxValue;
-        return GetBestSpawnPoint(localId);
+        ulong localNetObjId = ulong.MaxValue;
+        if (NetworkManager.Singleton != null && NetworkManager.Singleton.LocalClient != null && NetworkManager.Singleton.LocalClient.PlayerObject != null)
+        {
+            localNetObjId = NetworkManager.Singleton.LocalClient.PlayerObject.NetworkObjectId;
+        }
+        return GetBestSpawnPoint(localNetObjId);
+    }
+
+    public IReadOnlyList<Transform> ActiveSpawnPoints
+    {
+        get
+        {
+            if (_spawnTransforms == null || _spawnTransforms.Count == 0) UpdateSpawnTransforms();
+            return _spawnTransforms;
+        }
     }
 
     /// <summary>
-    /// Selects the spawn point farthest from living opponents to prevent spawn-killing in Deathmatch.
+    /// Selects the spawn point farthest from all living participants (humans and bots) to prevent spawn-killing.
     /// </summary>
-    public Transform GetBestSpawnPoint(ulong forClientId)
+    public Transform GetBestSpawnPoint(ulong excludeNetObjectId)
     {
         if (_spawnTransforms == null || _spawnTransforms.Count == 0)
         {
@@ -153,15 +166,13 @@ public class LevelManager : Manager<LevelManager>
         }
 
         List<Vector3> enemyPositions = new List<Vector3>();
-        if (NetworkManager.Singleton != null && NetworkManager.Singleton.ConnectedClientsList != null)
+        PlayerNetworkHealth[] allParticipants = FindObjectsByType<PlayerNetworkHealth>();
+        for (int i = 0; i < allParticipants.Length; i++)
         {
-            foreach (NetworkClient client in NetworkManager.Singleton.ConnectedClientsList)
-            {
-                if (client.ClientId == forClientId || client.PlayerObject == null) continue;
-                PlayerNetworkHealth hp = client.PlayerObject.GetComponent<PlayerNetworkHealth>();
-                if (hp != null && hp.IsPlayerDead) continue;
-                enemyPositions.Add(client.PlayerObject.transform.position);
-            }
+            PlayerNetworkHealth hp = allParticipants[i];
+            if (hp == null || !hp.IsSpawned || hp.IsPlayerDead) continue;
+            if (hp.NetworkObjectId == excludeNetObjectId) continue;
+            enemyPositions.Add(hp.transform.position);
         }
 
         if (enemyPositions.Count == 0)

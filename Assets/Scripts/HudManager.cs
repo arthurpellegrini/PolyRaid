@@ -465,21 +465,19 @@ public class HudManager : Manager<HudManager>
             return a.Deaths.Value.CompareTo(b.Deaths.Value);
         });
 
-        ulong localId = NetworkManager.Singleton != null ? NetworkManager.Singleton.LocalClientId : ulong.MaxValue;
-
         for (int i = 0; i < _scoreboardRows.Count; i++)
         {
             ScoreboardRow row = _scoreboardRows[i];
             if (i < players.Length && players[i] != null)
             {
                 PlayerNetworkHealth p = players[i];
-                bool isLocal = p.OwnerClientId == localId;
+                bool isLocal = p.IsLocalHuman;
                 row.Root.SetActive(true);
                 row.Bg.color = isLocal
                     ? new Color(Palette.AccentCyan.r, Palette.AccentCyan.g, Palette.AccentCyan.b, 0.22f)
                     : Palette.SurfacePanel;
 
-                Color textCol = isLocal ? Palette.AccentCyan : Palette.NeutralLight;
+                Color textCol = isLocal ? Palette.AccentCyan : (p.IsBot.Value ? Palette.CombatAmber : Palette.NeutralLight);
                 row.Rank.text = $"#{i + 1}";
                 row.Rank.color = i == 0 ? Palette.CombatAmber : textCol;
                 row.Name.text = isLocal ? $"{p.DisplayName} (VOUS)" : p.DisplayName;
