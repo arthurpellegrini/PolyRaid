@@ -1,5 +1,6 @@
 ﻿using System.Collections;
 using System.Collections.Generic;
+using Player;
 using SDD.Events;
 using TMPro;
 using Unity.Netcode;
@@ -9,7 +10,7 @@ using UnityEngine.UI;
 
 public class HudManager : Manager<HudManager>
 {
-    [Header("HudManager")]
+    [Header("HudManager (Legacy Scene Bindings Preserved)")]
     [SerializeField] private TMP_Text _timer;
     [SerializeField] private TMP_Text _score;
     [SerializeField] private TMP_Text _health;
@@ -19,28 +20,73 @@ public class HudManager : Manager<HudManager>
     [SerializeField] private TMP_Text _munition;
     [SerializeField] private TMP_Text _grenade;
     [SerializeField] private GameObject _weaponGO;
-    private Image _weapon;
     [SerializeField] private List<Sprite> _weaponSpriteList;
     [SerializeField] private GameObject _crouching;
 
-    // Runtime tactical overlays
+    // Modern PolyRaid Sunset-Neon HUD references
     private RectTransform _hudRoot;
     private Image _damageVignette;
     private float _vignetteAlpha;
+
+    // Top Match Header & Telemetry
+    private TMP_Text _modernTimerText;
+    private TMP_Text _modernKillsText;
+    private TMP_Text _modernScoreText;
+    private TMP_Text _modernTelemetryText;
+    private string _cachedSessionCode = "---";
+    private int _cachedFps = 60;
+
+    // Bottom-Left Vitality & Stance Card
+    private TMP_Text _modernHpValueText;
+    private TMP_Text _modernStanceBadgeText;
+    private Image _vitalityEdgeStripe;
+    private RectTransform _hpMainFillRt;
+    private Image _hpMainFillImg;
+    private RectTransform _hpTrailFillRt;
+    private float _targetHpRatio = 1f;
+    private float _trailHpRatio = 1f;
+    private float _trailHoldTimer;
     private int _lastHealth = 100;
+    private bool _isCrouchingState;
+
+    // Bottom-Right Arsenal Card
+    private Image _modernWeaponIcon;
+    private TMP_Text _modernWeaponNameText;
+    private TMP_Text _modernMagText;
+    private TMP_Text _modernReserveText;
+    private RectTransform _ammoBarFillRt;
+    private Image _ammoBarFillImg;
+    private Image _slot1Bg;
+    private TMP_Text _slot1Label;
+    private Image _slot2Bg;
+    private TMP_Text _slot2Label;
+    private TMP_Text _grenadeKeyLabel;
+    private readonly List<Image> _grenadePipImages = new List<Image>();
+    private WeaponType _currentWeaponType = WeaponType.M4;
+    private int _currentMagCount = 30;
+    private int _currentMaxMag = 30;
+
+    // Center Reticle, Hitmarker, Prompts & Controls Strip
+    private RectTransform _reticleTickL;
+    private RectTransform _reticleTickR;
+    private RectTransform _reticleTickU;
+    private RectTransform _reticleTickD;
+    private float _currentReticleSpread = 9f;
 
     private RectTransform _hitmarkerGroup;
     private readonly List<Image> _hitmarkerTicks = new List<Image>();
     private Coroutine _hitmarkerRoutine;
 
+    private RectTransform _reloadPill;
+    private TMP_Text _reloadBadgeText;
+    private TMP_Text _controlsHintStrip;
+
+    // Killfeed, Respawn & Scoreboard
     private RectTransform _killFeedContainer;
     private readonly List<KillFeedItem> _killFeedItems = new List<KillFeedItem>();
 
     private RectTransform _respawnBanner;
     private TMP_Text _respawnBannerText;
-
-    private TMP_Text _reloadBadgeText;
-    private TMP_Text _weaponTitleText;
 
     private RectTransform _scoreboardPanel;
     private TMP_Text _scoreboardSubtitle;
@@ -72,35 +118,66 @@ public class HudManager : Manager<HudManager>
 
     protected override IEnumerator InitCoroutine()
     {
-        if (_weaponGO != null)
-        {
-            _weapon = _weaponGO.GetComponent<Image>();
-        }
-        if (_crouching != null)
-        {
-            _crouching.SetActive(false);
-        }
+        GameSettings.EnsureLoaded();
+        GameSettings.OnSettingsChanged += RefreshDynamicKeybindLabels;
 
-        BuildRuntimeHudOverlays();
+        BuildModernPolyRaidHud();
         BuildRuntimeGameOverSummary();
+        RefreshDynamicKeybindLabels();
         yield break;
+    }
+
+    public override void OnDestroy()
+    {
+        GameSettings.OnSettingsChanged -= RefreshDynamicKeybindLabels;
+        base.OnDestroy();
     }
 
     private void Update()
     {
-        // Fade damage vignette smoothly
+        float dt = Time.unscaledDeltaTime;
+
+        // 1. Damage Vignette smooth fade + critical low-HP pulse
         if (_damageVignette != null)
         {
             float lowHpFloor = _lastHealth > 0 && _lastHealth <= 30
-                ? 0.14f + 0.08f * Mathf.Sin(Time.unscaledTime * 6f)
+                ? 0.14f + 0.07f * Mathf.Sin(Time.unscaledTime * 6f)
                 : 0f;
-            _vignetteAlpha = Mathf.MoveTowards(_vignetteAlpha, lowHpFloor, Time.unscaledDeltaTime * 0.85f);
+            _vignetteAlpha = Mathf.MoveTowards(_vignetteAlpha, lowHpFloor, dt * 0.90f);
             Color c = Palette.DangerCrimson;
             c.a = Mathf.Clamp01(_vignetteAlpha);
             _damageVignette.color = c;
         }
 
-        // Expire killfeed entries
+        // 2. Smooth Health Bar + Delayed White Damage Trail
+        if (_hpMainFillRt != null && _hpTrailFillRt != null)
+        {
+            float mainCur = _hpMainFillRt.anchorMax.x;
+            float nextMain = Mathf.Lerp(mainCur, _targetHpRatio, dt * 18f);
+            _hpMainFillRt.anchorMax = new Vector2(nextMain, 1f);
+
+            if (_trailHpRatio > _targetHpRatio)
+            {
+                if (_trailHoldTimer > 0f)
+                {
+                    _trailHoldTimer -= dt;
+                }
+                else
+                {
+                    _trailHpRatio = Mathf.MoveTowards(_trailHpRatio, _targetHpRatio, dt * 0.85f);
+                }
+            }
+            else
+            {
+                _trailHpRatio = _targetHpRatio;
+            }
+            _hpTrailFillRt.anchorMax = new Vector2(_trailHpRatio, 1f);
+        }
+
+        // 3. Dynamic Crosshair Spread & Live Stance Badge
+        UpdateDynamicReticleAndStance(dt);
+
+        // 4. Expire Killfeed entries
         for (int i = _killFeedItems.Count - 1; i >= 0; i--)
         {
             KillFeedItem item = _killFeedItems[i];
@@ -122,22 +199,65 @@ public class HudManager : Manager<HudManager>
             }
         }
 
-        // Tab Scoreboard visibility & live refresh
+        // 5. Scoreboard visibility (respects custom Scoreboard keybinding!)
         if (_scoreboardPanel != null)
         {
-            bool tabHeld = GameManager.Instance != null &&
-                           GameManager.Instance.IsPlaying &&
-                           Keyboard.current != null &&
-                           Keyboard.current.tabKey.isPressed;
+            Keyboard kb = Keyboard.current;
+            bool scoreHeld = GameManager.Instance != null &&
+                             GameManager.Instance.IsPlaying &&
+                             GameSettings.IsActionHeld(kb, BindableAction.Scoreboard);
 
-            if (_scoreboardPanel.gameObject.activeSelf != tabHeld)
+            if (_scoreboardPanel.gameObject.activeSelf != scoreHeld)
             {
-                _scoreboardPanel.gameObject.SetActive(tabHeld);
-                if (tabHeld) PopulateScoreboard();
+                _scoreboardPanel.gameObject.SetActive(scoreHeld);
+                if (scoreHeld) PopulateScoreboard();
             }
-            else if (tabHeld && Time.unscaledTime >= _scoreboardNextRefresh)
+            else if (scoreHeld && Time.unscaledTime >= _scoreboardNextRefresh)
             {
                 PopulateScoreboard();
+            }
+        }
+    }
+
+    private void UpdateDynamicReticleAndStance(float dt)
+    {
+        PlayerController local = PlayerController.LocalInstance;
+        bool aiming = local != null && local.IsAiming;
+        bool sprinting = local != null && local.IsSprinting;
+        float planarSpd = local != null ? local.PlanarSpeed : 0f;
+
+        float desiredSpread = aiming ? 4.5f : (sprinting ? 17f : (_isCrouchingState ? 6.8f : 9.2f + planarSpd * 0.55f));
+        _currentReticleSpread = Mathf.Lerp(_currentReticleSpread, desiredSpread, dt * 16f);
+
+        if (_reticleTickL != null)
+        {
+            _reticleTickL.anchoredPosition = new Vector2(-_currentReticleSpread, 0f);
+            _reticleTickR.anchoredPosition = new Vector2(_currentReticleSpread, 0f);
+            _reticleTickU.anchoredPosition = new Vector2(0f, _currentReticleSpread);
+            _reticleTickD.anchoredPosition = new Vector2(0f, -_currentReticleSpread);
+        }
+
+        if (_modernStanceBadgeText != null)
+        {
+            if (_isCrouchingState)
+            {
+                _modernStanceBadgeText.text = "ACCROUPI";
+                _modernStanceBadgeText.color = Palette.NeonOrange;
+            }
+            else if (aiming)
+            {
+                _modernStanceBadgeText.text = "VISÉE PRÉCISE";
+                _modernStanceBadgeText.color = Palette.AccentCyan;
+            }
+            else if (sprinting)
+            {
+                _modernStanceBadgeText.text = "SPRINT";
+                _modernStanceBadgeText.color = Palette.CombatAmber;
+            }
+            else
+            {
+                _modernStanceBadgeText.text = "DEBOUT";
+                _modernStanceBadgeText.color = Palette.MutedText;
             }
         }
     }
@@ -145,105 +265,203 @@ public class HudManager : Manager<HudManager>
     #region Core Widget Refreshers
     private void RefreshTimerUI(float timer)
     {
-        if (_timer == null) return;
         int totalSeconds = Mathf.CeilToInt(Mathf.Max(0f, timer));
         int minutes = totalSeconds / 60;
         int seconds = totalSeconds % 60;
-        _timer.text = $"{minutes:00}:{seconds:00}";
-        _timer.color = totalSeconds <= 30 ? Palette.DangerCrimson : Palette.NeutralLight;
+        string formatted = $"{minutes:00}:{seconds:00}";
+
+        if (_modernTimerText != null)
+        {
+            _modernTimerText.text = formatted;
+            _modernTimerText.color = totalSeconds <= 30 ? Palette.DangerCrimson : Palette.NeutralLight;
+        }
     }
 
     private void RefreshPlayerHealth(PlayerHealthChangedEvent e)
     {
-        _lastHealth = e.eHealth;
-        if (_health != null)
-        {
-            _health.text = Mathf.Max(0, e.eHealth).ToString();
-            if (e.eHealth > 60) _health.color = Palette.HealthEmerald;
-            else if (e.eHealth > 30) _health.color = Palette.CombatAmber;
-            else _health.color = Palette.DangerCrimson;
-        }
+        int clampedHp = Mathf.Clamp(e.eHealth, 0, PlayerNetworkHealth.MaxHealth);
+        _lastHealth = clampedHp;
+        float newRatio = clampedHp / (float)PlayerNetworkHealth.MaxHealth;
 
-        if (e.eTookDamage && _damageVignette != null)
+        if (newRatio < _targetHpRatio)
         {
-            _vignetteAlpha = Mathf.Max(_vignetteAlpha, 0.36f);
+            _trailHoldTimer = 0.22f;
+        }
+        _targetHpRatio = newRatio;
+
+        Color hpCol = clampedHp <= 30
+            ? Palette.DangerCrimson
+            : (clampedHp <= 60 ? Palette.CombatAmber : Palette.NeutralLight);
+
+        Color barCol = clampedHp <= 30
+            ? Palette.DangerCrimson
+            : (clampedHp <= 60 ? Palette.CombatAmber : Palette.NeonOrange);
+
+        if (_modernHpValueText != null)
+        {
+            _modernHpValueText.text = clampedHp.ToString();
+            _modernHpValueText.color = hpCol;
+        }
+        if (_hpMainFillImg != null) _hpMainFillImg.color = barCol;
+        if (_vitalityEdgeStripe != null) _vitalityEdgeStripe.color = barCol;
+
+        if (e.eTookDamage)
+        {
+            _vignetteAlpha = Mathf.Max(_vignetteAlpha, 0.38f);
+            _currentReticleSpread = Mathf.Min(_currentReticleSpread + 6f, 24f);
         }
     }
 
     private void RefreshPlayerScore(PlayerScoreChangedEvent e)
     {
-        if (_score == null) return;
-        _score.text = $"{e.eKills}/{GameManager.TargetKills} K · {e.eScore}";
+        if (_modernKillsText != null)
+        {
+            _modernKillsText.text = $"{e.eKills} <size=14><color=#98A5B0>/ {GameManager.TargetKills}</color></size>";
+        }
+        if (_modernScoreText != null)
+        {
+            _modernScoreText.text = e.eScore.ToString();
+        }
     }
 
     private void RefreshSessionIDUI(string sessionID)
     {
-        if (_sessionID == null) return;
-        string code = string.IsNullOrEmpty(sessionID) ? "---" : sessionID;
-        _sessionID.text = $"#{code}";
+        _cachedSessionCode = string.IsNullOrEmpty(sessionID) ? "---" : sessionID;
+        RefreshTelemetryBadge();
     }
 
     private void RefreshFpsUI(int fps)
     {
-        if (_fps == null) return;
-        _fps.text = $"FPS:{fps}";
+        _cachedFps = fps;
+        RefreshTelemetryBadge();
+    }
+
+    private void RefreshTelemetryBadge()
+    {
+        if (_modernTelemetryText != null)
+        {
+            _modernTelemetryText.text = $"<color=#FF5E2B>#{_cachedSessionCode}</color>   ·   {_cachedFps} FPS";
+        }
     }
 
     private void RefreshMagUI(PlayerMagChangedEvent e)
     {
-        if (_mag != null)
+        _currentWeaponType = e.eWeaponType;
+        _currentMagCount = Mathf.Max(0, e.eMag);
+        _currentMaxMag = e.eWeaponType == WeaponType.M19 ? 12 : 30;
+
+        if (_modernMagText != null)
         {
-            _mag.text = e.eMag.ToString();
-            _mag.color = e.eMag <= 5 ? Palette.DangerCrimson : Palette.NeutralLight;
+            _modernMagText.text = _currentMagCount.ToString();
+            _modernMagText.color = _currentMagCount <= Mathf.Max(2, _currentMaxMag / 5)
+                ? Palette.DangerCrimson
+                : Palette.NeutralLight;
         }
 
-        if (_munition != null && e.eReserveAmmo >= 0)
+        if (_modernReserveText != null && e.eReserveAmmo >= 0)
         {
-            _munition.text = e.eReserveAmmo.ToString();
+            _modernReserveText.text = $"/ {e.eReserveAmmo}";
         }
 
-        if (_weapon != null && _weaponSpriteList != null)
+        if (_ammoBarFillRt != null)
         {
-            int idx = Mathf.Clamp((int)e.eWeaponType, 0, _weaponSpriteList.Count - 1);
-            if (idx >= 0 && idx < _weaponSpriteList.Count && _weaponSpriteList[idx] != null)
+            float ratio = Mathf.Clamp01(_currentMagCount / (float)Mathf.Max(1, _currentMaxMag));
+            _ammoBarFillRt.anchorMax = new Vector2(ratio, 1f);
+            if (_ammoBarFillImg != null)
             {
-                _weapon.sprite = _weaponSpriteList[idx];
+                _ammoBarFillImg.color = ratio <= 0.22f ? Palette.DangerCrimson : Palette.NeonOrange;
             }
         }
 
-        if (_weaponTitleText != null && !string.IsNullOrEmpty(e.eWeaponName))
+        if (_modernWeaponIcon != null && _weaponSpriteList != null && _weaponSpriteList.Count > 0)
         {
-            _weaponTitleText.text = e.eWeaponName;
+            int idx = Mathf.Clamp((int)e.eWeaponType, 0, _weaponSpriteList.Count - 1);
+            if (_weaponSpriteList[idx] != null)
+            {
+                _modernWeaponIcon.sprite = _weaponSpriteList[idx];
+                _modernWeaponIcon.enabled = true;
+            }
         }
 
-        if (_reloadBadgeText != null)
+        if (_modernWeaponNameText != null && !string.IsNullOrEmpty(e.eWeaponName))
         {
-            _reloadBadgeText.gameObject.SetActive(e.eIsReloading || e.eMag == 0);
-            _reloadBadgeText.text = e.eIsReloading ? "RECHARGEMENT..." : "[R] RECHARGER";
-            _reloadBadgeText.color = e.eIsReloading ? Palette.CombatAmber : Palette.DangerCrimson;
+            _modernWeaponNameText.text = e.eWeaponName.ToUpperInvariant();
+        }
+
+        RefreshWeaponSlotHighlights();
+
+        if (_reloadPill != null && _reloadBadgeText != null)
+        {
+            bool showPrompt = e.eIsReloading || _currentMagCount == 0;
+            _reloadPill.gameObject.SetActive(showPrompt);
+            if (showPrompt)
+            {
+                string rKey = GameSettings.GetKeyDisplayLabel(BindableAction.Reload);
+                _reloadBadgeText.text = e.eIsReloading ? "RECHARGEMENT EN COURS..." : $"[{rKey}] RECHARGER";
+                _reloadBadgeText.color = e.eIsReloading ? Palette.CombatAmber : Palette.DangerCrimson;
+            }
         }
     }
 
     private void RefreshGrenadeUI(int grenades)
     {
-        if (_grenade != null)
+        for (int i = 0; i < _grenadePipImages.Count; i++)
         {
-            _grenade.text = grenades.ToString();
-            _grenade.color = grenades > 0 ? Palette.NeutralLight : Palette.MutedText;
+            Image pip = _grenadePipImages[i];
+            if (pip == null) continue;
+            pip.color = i < grenades ? Palette.NeonOrange : new Color(0.18f, 0.22f, 0.25f, 0.75f);
         }
     }
 
     private void RefreshCrouchUI(bool isCrouching)
     {
-        if (_crouching != null)
+        _isCrouchingState = isCrouching;
+    }
+
+    private void RefreshWeaponSlotHighlights()
+    {
+        bool m4Active = _currentWeaponType == WeaponType.M4;
+        string k1 = GameSettings.GetKeyDisplayLabel(BindableAction.Weapon1);
+        string k2 = GameSettings.GetKeyDisplayLabel(BindableAction.Weapon2);
+
+        if (_slot1Bg != null) _slot1Bg.color = m4Active ? Palette.NeonOrange : Palette.SurfaceElevated;
+        if (_slot1Label != null)
         {
-            _crouching.SetActive(isCrouching);
+            _slot1Label.text = $"[{k1}] M4A1";
+            _slot1Label.color = m4Active ? Palette.NeutralLight : Palette.MutedText;
+        }
+
+        if (_slot2Bg != null) _slot2Bg.color = !m4Active ? Palette.NeonOrange : Palette.SurfaceElevated;
+        if (_slot2Label != null)
+        {
+            _slot2Label.text = $"[{k2}] M19";
+            _slot2Label.color = !m4Active ? Palette.NeutralLight : Palette.MutedText;
+        }
+    }
+
+    private void RefreshDynamicKeybindLabels()
+    {
+        RefreshWeaponSlotHighlights();
+
+        if (_grenadeKeyLabel != null)
+        {
+            _grenadeKeyLabel.text = $"GRENADES [{GameSettings.GetKeyDisplayLabel(BindableAction.Grenade)}]";
+        }
+
+        if (_controlsHintStrip != null)
+        {
+            string kR = GameSettings.GetKeyDisplayLabel(BindableAction.Reload);
+            string kG = GameSettings.GetKeyDisplayLabel(BindableAction.Grenade);
+            string kC = GameSettings.GetKeyDisplayLabel(BindableAction.Crouch);
+            string kTab = GameSettings.GetKeyDisplayLabel(BindableAction.Scoreboard);
+            _controlsHintStrip.text =
+                $"[{kR}] Recharger   ·   [{kG}] Grenade   ·   [{kC}] Accroupi   ·   [{kTab}] Classement   ·   [ÉCHAP] Options & Touches";
         }
     }
     #endregion
 
-    #region Runtime Overlays Construction
-    private void BuildRuntimeHudOverlays()
+    #region Clean PolyRaid Sunset-Neon HUD Construction
+    private void BuildModernPolyRaidHud()
     {
         if (_timer == null) return;
         Canvas parentCanvas = _timer.GetComponentInParent<Canvas>();
@@ -254,82 +472,207 @@ public class HudManager : Manager<HudManager>
         }
 
         _hudRoot = hudTransform as RectTransform;
-        if (_hudRoot == null || _hudRoot.Find("TacticalOverlays") != null) return;
+        if (_hudRoot == null || _hudRoot.Find("PolyRaid_ModernHUD") != null) return;
 
-        TMP_FontAsset font = _timer.font;
+        // Deactivate cluttered legacy 2021 HUD children cleanly while preserving serialized references
+        for (int i = 0; i < _hudRoot.childCount; i++)
+        {
+            Transform legacyChild = _hudRoot.GetChild(i);
+            if (legacyChild != null) legacyChild.gameObject.SetActive(false);
+        }
 
-        GameObject overlayGo = new GameObject("TacticalOverlays", typeof(RectTransform));
-        overlayGo.transform.SetParent(_hudRoot, false);
-        RectTransform overlayRt = overlayGo.GetComponent<RectTransform>();
-        overlayRt.anchorMin = Vector2.zero;
-        overlayRt.anchorMax = Vector2.one;
-        overlayRt.offsetMin = Vector2.zero;
-        overlayRt.offsetMax = Vector2.zero;
+        TMP_FontAsset displayFont = Palette.DisplayFont;
+        TMP_FontAsset bodyFont = Palette.BodyFont;
 
-        // 1. Damage Vignette (non-blocking)
-        GameObject vigGo = new GameObject("DamageVignette", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
-        vigGo.transform.SetParent(overlayRt, false);
-        RectTransform vigRt = vigGo.GetComponent<RectTransform>();
+        GameObject rootGo = new GameObject("PolyRaid_ModernHUD", typeof(RectTransform));
+        rootGo.transform.SetParent(_hudRoot, false);
+        RectTransform rootRt = rootGo.GetComponent<RectTransform>();
+        rootRt.anchorMin = Vector2.zero;
+        rootRt.anchorMax = Vector2.one;
+        rootRt.offsetMin = Vector2.zero;
+        rootRt.offsetMax = Vector2.zero;
+
+        // 1. Damage Vignette
+        RectTransform vigRt = CreateBox("DamageVignette", rootRt, Vector2.zero, Vector2.zero, Vector2.zero, Color.clear);
         vigRt.anchorMin = Vector2.zero;
         vigRt.anchorMax = Vector2.one;
-        vigRt.offsetMin = Vector2.zero;
-        vigRt.offsetMax = Vector2.zero;
-        _damageVignette = vigGo.GetComponent<Image>();
-        _damageVignette.color = new Color(Palette.DangerCrimson.r, Palette.DangerCrimson.g, Palette.DangerCrimson.b, 0f);
-        _damageVignette.raycastTarget = false;
+        _damageVignette = vigRt.GetComponent<Image>();
 
-        // 2. Crisp Tactical Reticle + Hitmarker X
-        CreateDotReticle(overlayRt);
-        BuildHitmarkerTicks(overlayRt);
+        // 2. Top-Center Match Header (Timer + Kills + Score + Sunset Lens-Flare Line)
+        RectTransform topHeader = CreateBox("TopMatchHeader", rootRt,
+            new Vector2(0.5f, 1f), new Vector2(0f, -14f), new Vector2(396f, 58f), Palette.SlateDark, new Vector2(0.5f, 1f));
+        CreateBox("HeaderFlare", topHeader, new Vector2(0.5f, 1f), Vector2.zero, new Vector2(396f, 3f), Palette.NeonOrange, new Vector2(0.5f, 1f));
+        CreateBox("HeaderFlareCenter", topHeader, new Vector2(0.5f, 1f), Vector2.zero, new Vector2(180f, 3f), Palette.CombatAmber, new Vector2(0.5f, 1f));
 
-        // 3. Reload / Empty Mag center prompt
-        _reloadBadgeText = CreateOverlayText("ReloadPrompt", overlayRt, font, "", 16f, Palette.CombatAmber,
-            new Vector2(0.5f, 0.5f), new Vector2(0f, -48f), new Vector2(260f, 30f), TextAlignmentOptions.Center);
-        _reloadBadgeText.gameObject.SetActive(false);
+        // Left sub-column: KILLS
+        CreateOverlayText("LblKills", topHeader, bodyFont, "ÉLIMINATIONS", 10.5f, Palette.MutedText,
+            new Vector2(0f, 1f), new Vector2(18f, -8f), new Vector2(110f, 16f), TextAlignmentOptions.Left, new Vector2(0f, 1f));
+        _modernKillsText = CreateOverlayText("ValKills", topHeader, displayFont, $"0 <size=14><color=#98A5B0>/ {GameManager.TargetKills}</color></size>", 22f, Palette.NeonOrange,
+            new Vector2(0f, 0f), new Vector2(18f, 6f), new Vector2(120f, 28f), TextAlignmentOptions.Left, new Vector2(0f, 0f));
 
-        // 4. Weapon Title + Controls Strip (bottom center)
-        _weaponTitleText = CreateOverlayText("WeaponActiveLabel", overlayRt, font, "M4 CARBINE [AUTO]", 14f, Palette.AccentCyan,
-            new Vector2(0.5f, 0f), new Vector2(0f, 36f), new Vector2(360f, 24f), TextAlignmentOptions.Center);
+        // Center Timer Pill
+        RectTransform timerBox = CreateBox("TimerCenterBox", topHeader,
+            new Vector2(0.5f, 0.5f), new Vector2(0f, -1f), new Vector2(118f, 42f), Palette.SurfacePanel);
+        _modernTimerText = CreateOverlayText("ValTimer", timerBox, displayFont, "03:00", 28f, Palette.NeutralLight,
+            new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(110f, 38f), TextAlignmentOptions.Center);
 
-        CreateOverlayText("ControlsStrip", overlayRt, font,
-            "[ZQSD / Flèches] Bouger   [1/2/Molette] Arme   [Clic Droit] Viser   [R] Recharger   [G] Grenade   [C/Ctrl] Accroupi   [Tab] Scores",
-            12f, Palette.MutedText, new Vector2(0.5f, 0f), new Vector2(0f, 14f), new Vector2(880f, 22f), TextAlignmentOptions.Center);
+        // Right sub-column: SCORE
+        CreateOverlayText("LblScore", topHeader, bodyFont, "SCORE", 10.5f, Palette.MutedText,
+            new Vector2(1f, 1f), new Vector2(-18f, -8f), new Vector2(110f, 16f), TextAlignmentOptions.Right, new Vector2(1f, 1f));
+        _modernScoreText = CreateOverlayText("ValScore", topHeader, displayFont, "0", 22f, Palette.CombatAmber,
+            new Vector2(1f, 0f), new Vector2(-18f, 6f), new Vector2(110f, 28f), TextAlignmentOptions.Right, new Vector2(1f, 0f));
 
-        // 5. Top-Right Killfeed stack
+        // 3. Top-Left Discreet Telemetry Pill (#SESSION + FPS)
+        RectTransform telemetryBox = CreateBox("TopLeftTelemetry", rootRt,
+            new Vector2(0f, 1f), new Vector2(20f, -16f), new Vector2(190f, 28f), Palette.SlateDark, new Vector2(0f, 1f));
+        CreateBox("LeftTick", telemetryBox, new Vector2(0f, 0.5f), Vector2.zero, new Vector2(3f, 28f), Palette.NeonOrange, new Vector2(0f, 0.5f));
+        _modernTelemetryText = CreateOverlayText("TelemetryText", telemetryBox, bodyFont, "<color=#FF5E2B>#---</color>   ·   60 FPS", 12f, Palette.MutedText,
+            new Vector2(0.5f, 0.5f), new Vector2(4f, 0f), new Vector2(172f, 24f), TextAlignmentOptions.Left);
+
+        // 4. Bottom-Left Vitality & Stance Card
+        RectTransform vitCard = CreateBox("BottomLeftVitality", rootRt,
+            new Vector2(0f, 0f), new Vector2(24f, 26f), new Vector2(304f, 84f), Palette.SlateDark, new Vector2(0f, 0f));
+        RectTransform vitEdge = CreateBox("LeftNeonBar", vitCard,
+            new Vector2(0f, 0.5f), Vector2.zero, new Vector2(4f, 84f), Palette.NeonOrange, new Vector2(0f, 0.5f));
+        _vitalityEdgeStripe = vitEdge.GetComponent<Image>();
+
+        CreateOverlayText("HpTag", vitCard, bodyFont, "PV", 13f, Palette.MutedText,
+            new Vector2(0f, 1f), new Vector2(18f, -14f), new Vector2(34f, 22f), TextAlignmentOptions.Left, new Vector2(0f, 1f));
+
+        _modernHpValueText = CreateOverlayText("HpBigNumber", vitCard, displayFont, "100", 40f, Palette.NeutralLight,
+            new Vector2(0f, 1f), new Vector2(48f, -6f), new Vector2(110f, 46f), TextAlignmentOptions.Left, new Vector2(0f, 1f));
+
+        RectTransform stancePill = CreateBox("StancePill", vitCard,
+            new Vector2(1f, 1f), new Vector2(-14f, -12f), new Vector2(118f, 24f), Palette.SurfacePanel, new Vector2(1f, 1f));
+        _modernStanceBadgeText = CreateOverlayText("StanceText", stancePill, bodyFont, "DEBOUT", 11.5f, Palette.MutedText,
+            new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(108f, 20f), TextAlignmentOptions.Center);
+
+        // Layered Health Track (Background + Delayed White Trail + Active Fill)
+        RectTransform hpTrack = CreateBox("HpTrackBg", vitCard,
+            new Vector2(0f, 0f), new Vector2(18f, 14f), new Vector2(272f, 14f), new Color(0.04f, 0.06f, 0.075f, 0.95f), new Vector2(0f, 0f));
+
+        _hpTrailFillRt = CreateStretchFill("HpDamageTrail", hpTrack, new Color(1f, 0.92f, 0.85f, 0.85f));
+        _hpMainFillRt = CreateStretchFill("HpMainFill", hpTrack, Palette.NeonOrange);
+        _hpMainFillImg = _hpMainFillRt.GetComponent<Image>();
+
+        // 5. Bottom-Right Arsenal & Grenades Card
+        RectTransform arsCard = CreateBox("BottomRightArsenal", rootRt,
+            new Vector2(1f, 0f), new Vector2(-24f, 26f), new Vector2(336f, 96f), Palette.SlateDark, new Vector2(1f, 0f));
+        CreateBox("RightNeonBar", arsCard,
+            new Vector2(1f, 0.5f), Vector2.zero, new Vector2(4f, 96f), Palette.NeonOrange, new Vector2(1f, 0.5f));
+
+        _modernWeaponNameText = CreateOverlayText("WeaponTitle", arsCard, bodyFont, "M4 CARBINE [AUTO]", 12f, Palette.CombatAmber,
+            new Vector2(0f, 1f), new Vector2(16f, -8f), new Vector2(200f, 18f), TextAlignmentOptions.Left, new Vector2(0f, 1f));
+
+        // Weapon silhouette icon
+        GameObject iconGo = new GameObject("WeaponSilhouette", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+        iconGo.transform.SetParent(arsCard, false);
+        RectTransform iconRt = iconGo.GetComponent<RectTransform>();
+        iconRt.anchorMin = new Vector2(0f, 1f);
+        iconRt.anchorMax = new Vector2(0f, 1f);
+        iconRt.pivot = new Vector2(0f, 1f);
+        iconRt.anchoredPosition = new Vector2(16f, -26f);
+        iconRt.sizeDelta = new Vector2(124f, 34f);
+        _modernWeaponIcon = iconGo.GetComponent<Image>();
+        _modernWeaponIcon.preserveAspect = true;
+        _modernWeaponIcon.color = new Color(0.95f, 0.96f, 0.98f, 0.92f);
+        _modernWeaponIcon.raycastTarget = false;
+        if (_weaponSpriteList != null && _weaponSpriteList.Count > 0 && _weaponSpriteList[0] != null)
+        {
+            _modernWeaponIcon.sprite = _weaponSpriteList[0];
+        }
+        else
+        {
+            _modernWeaponIcon.enabled = false;
+        }
+
+        // Big Magazine + Reserve numbers
+        _modernMagText = CreateOverlayText("MagBig", arsCard, displayFont, "30", 40f, Palette.NeutralLight,
+            new Vector2(1f, 1f), new Vector2(-78f, -6f), new Vector2(90f, 44f), TextAlignmentOptions.Right, new Vector2(1f, 1f));
+        _modernReserveText = CreateOverlayText("ReserveSmall", arsCard, displayFont, "/ 120", 20f, Palette.MutedText,
+            new Vector2(1f, 1f), new Vector2(-16f, -18f), new Vector2(60f, 28f), TextAlignmentOptions.Right, new Vector2(1f, 1f));
+
+        // Thin Magazine Depletion Bar
+        RectTransform ammoTrack = CreateBox("AmmoBarTrack", arsCard,
+            new Vector2(1f, 1f), new Vector2(-16f, -52f), new Vector2(158f, 5f), new Color(0.04f, 0.06f, 0.075f, 0.95f), new Vector2(1f, 1f));
+        _ammoBarFillRt = CreateStretchFill("AmmoBarFill", ammoTrack, Palette.NeonOrange);
+        _ammoBarFillImg = _ammoBarFillRt.GetComponent<Image>();
+
+        // Bottom Row inside Arsenal Card: Weapon Slots [1]/[2] + Grenade Pips
+        RectTransform slot1Rt = CreateBox("Slot1Pill", arsCard,
+            new Vector2(0f, 0f), new Vector2(16f, 8f), new Vector2(82f, 22f), Palette.NeonOrange, new Vector2(0f, 0f));
+        _slot1Bg = slot1Rt.GetComponent<Image>();
+        _slot1Label = CreateOverlayText("Slot1Text", slot1Rt, bodyFont, "[1] M4A1", 11f, Palette.NeutralLight,
+            new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(76f, 20f), TextAlignmentOptions.Center);
+
+        RectTransform slot2Rt = CreateBox("Slot2Pill", arsCard,
+            new Vector2(0f, 0f), new Vector2(104f, 8f), new Vector2(76f, 22f), Palette.SurfaceElevated, new Vector2(0f, 0f));
+        _slot2Bg = slot2Rt.GetComponent<Image>();
+        _slot2Label = CreateOverlayText("Slot2Text", slot2Rt, bodyFont, "[2] M19", 11f, Palette.MutedText,
+            new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(70f, 20f), TextAlignmentOptions.Center);
+
+        _grenadeKeyLabel = CreateOverlayText("GrenadeLbl", arsCard, bodyFont, "GRENADES [G]", 10.5f, Palette.MutedText,
+            new Vector2(1f, 0f), new Vector2(-58f, 8f), new Vector2(90f, 22f), TextAlignmentOptions.Right, new Vector2(1f, 0f));
+
+        _grenadePipImages.Clear();
+        for (int g = 0; g < 2; g++)
+        {
+            RectTransform pipRt = CreateBox($"GrenadePip_{g}", arsCard,
+                new Vector2(1f, 0f), new Vector2(-38f + g * 20f, 11f), new Vector2(14f, 16f), Palette.NeonOrange, new Vector2(1f, 0f));
+            _grenadePipImages.Add(pipRt.GetComponent<Image>());
+        }
+
+        // 6. Dynamic Crosshair + Hitmarker + Reload Pill + Bottom Hint Strip
+        BuildDynamicReticle(rootRt);
+        BuildHitmarkerTicks(rootRt);
+
+        _reloadPill = CreateBox("ReloadPromptPill", rootRt,
+            new Vector2(0.5f, 0.5f), new Vector2(0f, -54f), new Vector2(230f, 28f), Palette.SlateDark);
+        _reloadBadgeText = CreateOverlayText("ReloadPromptText", _reloadPill, bodyFont, "", 13f, Palette.CombatAmber,
+            new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(216f, 24f), TextAlignmentOptions.Center);
+        _reloadPill.gameObject.SetActive(false);
+
+        _controlsHintStrip = CreateOverlayText("ControlsStrip", rootRt, bodyFont, "", 11.5f, new Color(0.65f, 0.70f, 0.75f, 0.78f),
+            new Vector2(0.5f, 0f), new Vector2(0f, 10f), new Vector2(760f, 20f), TextAlignmentOptions.Center);
+
+        // 7. Top-Right Killfeed stack
         GameObject kfGo = new GameObject("KillFeedContainer", typeof(RectTransform), typeof(VerticalLayoutGroup));
-        kfGo.transform.SetParent(overlayRt, false);
+        kfGo.transform.SetParent(rootRt, false);
         _killFeedContainer = kfGo.GetComponent<RectTransform>();
         _killFeedContainer.anchorMin = new Vector2(1f, 1f);
         _killFeedContainer.anchorMax = new Vector2(1f, 1f);
         _killFeedContainer.pivot = new Vector2(1f, 1f);
-        _killFeedContainer.anchoredPosition = new Vector2(-20f, -72f);
+        _killFeedContainer.anchoredPosition = new Vector2(-20f, -16f);
         _killFeedContainer.sizeDelta = new Vector2(360f, 180f);
         VerticalLayoutGroup vlg = kfGo.GetComponent<VerticalLayoutGroup>();
-        vlg.spacing = 6f;
+        vlg.spacing = 5f;
         vlg.childAlignment = TextAnchor.UpperRight;
         vlg.childControlWidth = true;
         vlg.childControlHeight = false;
         vlg.childForceExpandWidth = true;
         vlg.childForceExpandHeight = false;
 
-        // 6. Respawn Countdown Banner
-        _respawnBanner = CreateBox("RespawnBanner", overlayRt, new Vector2(0.5f, 0.5f), new Vector2(0f, 80f), new Vector2(460f, 74f), Palette.SlateDark);
+        // 8. Respawn Countdown Banner
+        _respawnBanner = CreateBox("RespawnBanner", rootRt, new Vector2(0.5f, 0.5f), new Vector2(0f, 84f), new Vector2(460f, 76f), Palette.SlateDark);
         CreateBox("TopBar", _respawnBanner, new Vector2(0.5f, 1f), Vector2.zero, new Vector2(460f, 3f), Palette.DangerCrimson);
-        _respawnBannerText = CreateOverlayText("RespawnText", _respawnBanner, font, "", 18f, Palette.NeutralLight,
-            new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(430f, 60f), TextAlignmentOptions.Center);
+        _respawnBannerText = CreateOverlayText("RespawnText", _respawnBanner, displayFont, "", 20f, Palette.NeutralLight,
+            new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(430f, 64f), TextAlignmentOptions.Center);
         _respawnBanner.gameObject.SetActive(false);
 
-        // 7. Live Deathmatch Scoreboard (Tab)
-        BuildScoreboardOverlay(overlayRt, font);
+        // 9. Live Deathmatch Scoreboard
+        BuildScoreboardOverlay(rootRt, displayFont, bodyFont);
     }
 
-    private void CreateDotReticle(RectTransform parent)
+    private void BuildDynamicReticle(RectTransform parent)
     {
-        CreateBox("CenterDot", parent, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(4f, 4f), Palette.AccentCyan);
-        CreateBox("TickL", parent, new Vector2(0.5f, 0.5f), new Vector2(-10f, 0f), new Vector2(6f, 2f), new Color(1f, 1f, 1f, 0.75f));
-        CreateBox("TickR", parent, new Vector2(0.5f, 0.5f), new Vector2(10f, 0f), new Vector2(6f, 2f), new Color(1f, 1f, 1f, 0.75f));
-        CreateBox("TickU", parent, new Vector2(0.5f, 0.5f), new Vector2(0f, 10f), new Vector2(2f, 6f), new Color(1f, 1f, 1f, 0.75f));
-        CreateBox("TickD", parent, new Vector2(0.5f, 0.5f), new Vector2(0f, -10f), new Vector2(2f, 6f), new Color(1f, 1f, 1f, 0.75f));
+        CreateBox("ReticleCenterShadow", parent, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(5f, 5f), new Color(0f, 0f, 0f, 0.65f));
+        CreateBox("ReticleCenterDot", parent, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(3f, 3f), Palette.NeonOrange);
+
+        Color tickCol = new Color(0.96f, 0.97f, 0.99f, 0.88f);
+        _reticleTickL = CreateBox("TickL", parent, new Vector2(0.5f, 0.5f), new Vector2(-9f, 0f), new Vector2(7f, 2f), tickCol);
+        _reticleTickR = CreateBox("TickR", parent, new Vector2(0.5f, 0.5f), new Vector2(9f, 0f), new Vector2(7f, 2f), tickCol);
+        _reticleTickU = CreateBox("TickU", parent, new Vector2(0.5f, 0.5f), new Vector2(0f, 9f), new Vector2(2f, 7f), tickCol);
+        _reticleTickD = CreateBox("TickD", parent, new Vector2(0.5f, 0.5f), new Vector2(0f, -9f), new Vector2(2f, 7f), tickCol);
     }
 
     private void BuildHitmarkerTicks(RectTransform parent)
@@ -355,33 +698,32 @@ public class HudManager : Manager<HudManager>
         _hitmarkerGroup.gameObject.SetActive(false);
     }
 
-    private void BuildScoreboardOverlay(RectTransform parent, TMP_FontAsset font)
+    private void BuildScoreboardOverlay(RectTransform parent, TMP_FontAsset displayFont, TMP_FontAsset bodyFont)
     {
-        _scoreboardPanel = CreateBox("ScoreboardPanel", parent, new Vector2(0.5f, 0.5f), new Vector2(0f, 20f), new Vector2(680f, 410f), Palette.SlateDark);
-        CreateBox("AccentHeader", _scoreboardPanel, new Vector2(0.5f, 1f), Vector2.zero, new Vector2(680f, 4f), Palette.AccentCyan);
+        _scoreboardPanel = CreateBox("ScoreboardPanel", parent, new Vector2(0.5f, 0.5f), new Vector2(0f, 20f), new Vector2(700f, 420f), Palette.SlateDark);
+        CreateBox("AccentHeader", _scoreboardPanel, new Vector2(0.5f, 1f), Vector2.zero, new Vector2(700f, 4f), Palette.NeonOrange);
 
-        CreateOverlayText("Title", _scoreboardPanel, font, "CLASSEMENT DEATHMATCH", 22f, Palette.NeutralLight,
-            new Vector2(0f, 1f), new Vector2(24f, -18f), new Vector2(380f, 30f), TextAlignmentOptions.Left, new Vector2(0f, 1f));
+        CreateOverlayText("Title", _scoreboardPanel, displayFont, "POLYRAID // CLASSEMENT", 24f, Palette.NeonOrange,
+            new Vector2(0f, 1f), new Vector2(24f, -16f), new Vector2(380f, 32f), TextAlignmentOptions.Left, new Vector2(0f, 1f));
 
-        _scoreboardSubtitle = CreateOverlayText("Subtitle", _scoreboardPanel, font, $"OBJECTIF : {GameManager.TargetKills} KILLS", 14f, Palette.CombatAmber,
-            new Vector2(1f, 1f), new Vector2(-24f, -22f), new Vector2(260f, 26f), TextAlignmentOptions.Right, new Vector2(1f, 1f));
+        _scoreboardSubtitle = CreateOverlayText("Subtitle", _scoreboardPanel, bodyFont, $"OBJECTIF : {GameManager.TargetKills} KILLS", 13f, Palette.CombatAmber,
+            new Vector2(1f, 1f), new Vector2(-24f, -22f), new Vector2(280f, 24f), TextAlignmentOptions.Right, new Vector2(1f, 1f));
 
-        // Column headers
-        RectTransform headerRow = CreateBox("HeaderRow", _scoreboardPanel, new Vector2(0.5f, 1f), new Vector2(0f, -64f), new Vector2(636f, 30f), Palette.SurfacePanel, new Vector2(0.5f, 1f));
-        CreateRowColumns(headerRow, font, "#", "JOUEUR", "KILLS", "MORTS", "SCORE", Palette.MutedText);
+        RectTransform headerRow = CreateBox("HeaderRow", _scoreboardPanel, new Vector2(0.5f, 1f), new Vector2(0f, -64f), new Vector2(656f, 30f), Palette.SurfacePanel, new Vector2(0.5f, 1f));
+        CreateRowColumns(headerRow, bodyFont, "#", "COMBATTANT", "KILLS", "MORTS", "SCORE", Palette.MutedText);
 
         _scoreboardRows.Clear();
         for (int i = 0; i < 8; i++)
         {
             RectTransform rowRt = CreateBox($"PlayerRow_{i}", _scoreboardPanel, new Vector2(0.5f, 1f),
-                new Vector2(0f, -100f - i * 36f), new Vector2(636f, 32f), Palette.SurfacePanel, new Vector2(0.5f, 1f));
+                new Vector2(0f, -100f - i * 37f), new Vector2(656f, 33f), Palette.SurfacePanel, new Vector2(0.5f, 1f));
 
             ScoreboardRow row = new ScoreboardRow
             {
                 Root = rowRt.gameObject,
                 Bg = rowRt.GetComponent<Image>()
             };
-            TMP_Text[] cols = CreateRowColumns(rowRt, font, "-", "-", "0", "0", "0", Palette.NeutralLight);
+            TMP_Text[] cols = CreateRowColumns(rowRt, bodyFont, "-", "-", "0", "0", "0", Palette.NeutralLight);
             row.Rank = cols[0];
             row.Name = cols[1];
             row.Kills = cols[2];
@@ -400,7 +742,6 @@ public class HudManager : Manager<HudManager>
         Canvas rootCanvas = _timer.GetComponentInParent<Canvas>();
         if (rootCanvas == null) return;
 
-        // Locate GameOver panel by looking for sibling panel containing "Over" or "End"
         Transform gameOverTr = null;
         foreach (Transform child in rootCanvas.transform)
         {
@@ -413,20 +754,21 @@ public class HudManager : Manager<HudManager>
         }
         if (gameOverTr == null || gameOverTr.Find("MatchSummaryCard") != null) return;
 
-        TMP_FontAsset font = _timer.font;
+        TMP_FontAsset displayFont = Palette.DisplayFont;
+        TMP_FontAsset bodyFont = Palette.BodyFont;
+
         RectTransform card = CreateBox("MatchSummaryCard", gameOverTr as RectTransform,
-            new Vector2(0.5f, 0f), new Vector2(0f, 28f), new Vector2(620f, 136f), Palette.SlateDark, new Vector2(0.5f, 0f));
+            new Vector2(0.5f, 0f), new Vector2(0f, 28f), new Vector2(620f, 138f), Palette.SlateDark, new Vector2(0.5f, 0f));
         card.GetComponent<Image>().raycastTarget = true;
 
-        CreateBox("TopAccent", card, new Vector2(0.5f, 1f), Vector2.zero, new Vector2(620f, 3f), Palette.CombatAmber, new Vector2(0.5f, 1f));
+        CreateBox("TopAccent", card, new Vector2(0.5f, 1f), Vector2.zero, new Vector2(620f, 3f), Palette.NeonOrange, new Vector2(0.5f, 1f));
 
-        _gameOverWinnerText = CreateOverlayText("WinnerTitle", card, font, "FIN DE MANCHE", 22f, Palette.CombatAmber,
-            new Vector2(0.5f, 1f), new Vector2(0f, -14f), new Vector2(580f, 32f), TextAlignmentOptions.Center, new Vector2(0.5f, 1f));
+        _gameOverWinnerText = CreateOverlayText("WinnerTitle", card, displayFont, "FIN DE MANCHE", 25f, Palette.NeonOrange,
+            new Vector2(0.5f, 1f), new Vector2(0f, -12f), new Vector2(580f, 34f), TextAlignmentOptions.Center, new Vector2(0.5f, 1f));
 
-        _gameOverSummaryText = CreateOverlayText("SummaryStats", card, font, "", 15f, Palette.NeutralLight,
+        _gameOverSummaryText = CreateOverlayText("SummaryStats", card, bodyFont, "", 14.5f, Palette.NeutralLight,
             new Vector2(0.5f, 1f), new Vector2(0f, -48f), new Vector2(580f, 28f), TextAlignmentOptions.Center, new Vector2(0.5f, 1f));
 
-        // Host Rematch button
         GameObject btnGo = new GameObject("RematchButton", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image), typeof(Button));
         btnGo.transform.SetParent(card, false);
         RectTransform btnRt = btnGo.GetComponent<RectTransform>();
@@ -434,8 +776,8 @@ public class HudManager : Manager<HudManager>
         btnRt.anchorMax = new Vector2(0.5f, 0f);
         btnRt.pivot = new Vector2(0.5f, 0f);
         btnRt.anchoredPosition = new Vector2(0f, 14f);
-        btnRt.sizeDelta = new Vector2(240f, 38f);
-        btnGo.GetComponent<Image>().color = Palette.AccentCyan;
+        btnRt.sizeDelta = new Vector2(246f, 38f);
+        btnGo.GetComponent<Image>().color = Palette.NeonOrange;
 
         _rematchButton = btnGo.GetComponent<Button>();
         _rematchButton.onClick.AddListener(() =>
@@ -443,8 +785,8 @@ public class HudManager : Manager<HudManager>
             if (GameManager.Instance != null) GameManager.Instance.RequestRematch();
         });
 
-        CreateOverlayText("BtnText", btnRt, font, "REJOUER LA MANCHE", 15f, Palette.SlateDark,
-            new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(220f, 34f), TextAlignmentOptions.Center);
+        CreateOverlayText("BtnText", btnRt, displayFont, "REJOUER LA MANCHE", 17f, Palette.NeutralLight,
+            new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(230f, 34f), TextAlignmentOptions.Center);
     }
 
     private void PopulateScoreboard()
@@ -474,10 +816,10 @@ public class HudManager : Manager<HudManager>
                 bool isLocal = p.IsLocalHuman;
                 row.Root.SetActive(true);
                 row.Bg.color = isLocal
-                    ? new Color(Palette.AccentCyan.r, Palette.AccentCyan.g, Palette.AccentCyan.b, 0.22f)
+                    ? new Color(Palette.NeonOrange.r, Palette.NeonOrange.g, Palette.NeonOrange.b, 0.24f)
                     : Palette.SurfacePanel;
 
-                Color textCol = isLocal ? Palette.AccentCyan : (p.IsBot.Value ? Palette.CombatAmber : Palette.NeutralLight);
+                Color textCol = isLocal ? Palette.NeonOrange : (p.IsBot.Value ? Palette.CombatAmber : Palette.NeutralLight);
                 row.Rank.text = $"#{i + 1}";
                 row.Rank.color = i == 0 ? Palette.CombatAmber : textCol;
                 row.Name.text = isLocal ? $"{p.DisplayName} (VOUS)" : p.DisplayName;
@@ -498,7 +840,7 @@ public class HudManager : Manager<HudManager>
 
     private void PushKillFeedEntry(KillFeedEvent e)
     {
-        if (_killFeedContainer == null || _timer == null) return;
+        if (_killFeedContainer == null) return;
 
         while (_killFeedItems.Count >= 4)
         {
@@ -509,17 +851,19 @@ public class HudManager : Manager<HudManager>
         GameObject itemGo = new GameObject("KillFeedEntry", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image), typeof(CanvasGroup));
         itemGo.transform.SetParent(_killFeedContainer, false);
         RectTransform rt = itemGo.GetComponent<RectTransform>();
-        rt.sizeDelta = new Vector2(350f, 30f);
+        rt.sizeDelta = new Vector2(354f, 30f);
 
         Image bg = itemGo.GetComponent<Image>();
         bg.color = Palette.SlateDark;
         bg.raycastTarget = false;
 
-        string hsTag = e.eIsHeadshot ? " <color=#FFB020>[HEADSHOT]</color>" : "";
-        string label = $"<color=#2CE5FF>{e.eKiller}</color>  <color=#9EACBE>[{e.eWeapon}]</color>{hsTag}  <color=#EB3B5A>{e.eVictim}</color>";
+        CreateBox("RightAccent", rt, new Vector2(1f, 0.5f), Vector2.zero, new Vector2(3f, 30f), Palette.NeonOrange, new Vector2(1f, 0.5f));
 
-        CreateOverlayText("FeedText", rt, _timer.font, label, 13f, Palette.NeutralLight,
-            new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(330f, 26f), TextAlignmentOptions.Right);
+        string hsTag = e.eIsHeadshot ? " <color=#FFA02E>[TÊTE]</color>" : "";
+        string label = $"<color=#FF5E2B>{e.eKiller}</color>  <color=#98A5B0>[{e.eWeapon}]</color>{hsTag}  <color=#F4F6F8>{e.eVictim}</color>";
+
+        CreateOverlayText("FeedText", rt, Palette.BodyFont, label, 12.5f, Palette.NeutralLight,
+            new Vector2(0.5f, 0.5f), new Vector2(-4f, 0f), new Vector2(332f, 26f), TextAlignmentOptions.Right);
 
         _killFeedItems.Add(new KillFeedItem
         {
@@ -532,11 +876,13 @@ public class HudManager : Manager<HudManager>
     private void ShowHitmarker(HitmarkerEvent e)
     {
         if (_hitmarkerGroup == null) return;
-        Color col = e.eIsKill ? Palette.DangerCrimson : (e.eIsHeadshot ? Palette.CombatAmber : Palette.NeutralLight);
+        Color col = e.eIsKill ? Palette.DangerCrimson : (e.eIsHeadshot ? Palette.NeonOrange : Palette.NeutralLight);
         foreach (Image tick in _hitmarkerTicks)
         {
             if (tick != null) tick.color = col;
         }
+
+        _currentReticleSpread = Mathf.Min(_currentReticleSpread + 2.5f, 22f);
 
         if (_hitmarkerRoutine != null) StopCoroutine(_hitmarkerRoutine);
         _hitmarkerRoutine = StartCoroutine(AnimateHitmarkerCoroutine(e.eIsKill));
@@ -570,14 +916,29 @@ public class HudManager : Manager<HudManager>
         _hitmarkerGroup.gameObject.SetActive(false);
     }
 
+    private static RectTransform CreateStretchFill(string name, RectTransform parent, Color color)
+    {
+        GameObject go = new GameObject(name, typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+        go.transform.SetParent(parent, false);
+        RectTransform rt = go.GetComponent<RectTransform>();
+        rt.anchorMin = Vector2.zero;
+        rt.anchorMax = Vector2.one;
+        rt.offsetMin = Vector2.zero;
+        rt.offsetMax = Vector2.zero;
+        Image img = go.GetComponent<Image>();
+        img.color = color;
+        img.raycastTarget = false;
+        return rt;
+    }
+
     private static TMP_Text[] CreateRowColumns(RectTransform rowRt, TMP_FontAsset font,
         string c0, string c1, string c2, string c3, string c4, Color col)
     {
-        TMP_Text t0 = CreateOverlayText("ColRank", rowRt, font, c0, 14f, col, new Vector2(0f, 0.5f), new Vector2(14f, 0f), new Vector2(46f, 28f), TextAlignmentOptions.Left, new Vector2(0f, 0.5f));
-        TMP_Text t1 = CreateOverlayText("ColName", rowRt, font, c1, 14f, col, new Vector2(0f, 0.5f), new Vector2(68f, 0f), new Vector2(260f, 28f), TextAlignmentOptions.Left, new Vector2(0f, 0.5f));
-        TMP_Text t2 = CreateOverlayText("ColKills", rowRt, font, c2, 14f, col, new Vector2(0f, 0.5f), new Vector2(340f, 0f), new Vector2(85f, 28f), TextAlignmentOptions.Center, new Vector2(0f, 0.5f));
-        TMP_Text t3 = CreateOverlayText("ColDeaths", rowRt, font, c3, 14f, col, new Vector2(0f, 0.5f), new Vector2(435f, 0f), new Vector2(85f, 28f), TextAlignmentOptions.Center, new Vector2(0f, 0.5f));
-        TMP_Text t4 = CreateOverlayText("ColScore", rowRt, font, c4, 14f, col, new Vector2(0f, 0.5f), new Vector2(530f, 0f), new Vector2(94f, 28f), TextAlignmentOptions.Right, new Vector2(0f, 0.5f));
+        TMP_Text t0 = CreateOverlayText("ColRank", rowRt, font, c0, 13.5f, col, new Vector2(0f, 0.5f), new Vector2(14f, 0f), new Vector2(46f, 28f), TextAlignmentOptions.Left, new Vector2(0f, 0.5f));
+        TMP_Text t1 = CreateOverlayText("ColName", rowRt, font, c1, 13.5f, col, new Vector2(0f, 0.5f), new Vector2(68f, 0f), new Vector2(276f, 28f), TextAlignmentOptions.Left, new Vector2(0f, 0.5f));
+        TMP_Text t2 = CreateOverlayText("ColKills", rowRt, font, c2, 13.5f, col, new Vector2(0f, 0.5f), new Vector2(356f, 0f), new Vector2(85f, 28f), TextAlignmentOptions.Center, new Vector2(0f, 0.5f));
+        TMP_Text t3 = CreateOverlayText("ColDeaths", rowRt, font, c3, 13.5f, col, new Vector2(0f, 0.5f), new Vector2(451f, 0f), new Vector2(85f, 28f), TextAlignmentOptions.Center, new Vector2(0f, 0.5f));
+        TMP_Text t4 = CreateOverlayText("ColScore", rowRt, font, c4, 13.5f, col, new Vector2(0f, 0.5f), new Vector2(546f, 0f), new Vector2(96f, 28f), TextAlignmentOptions.Right, new Vector2(0f, 0.5f));
         return new[] { t0, t1, t2, t3, t4 };
     }
 
@@ -613,7 +974,6 @@ public class HudManager : Manager<HudManager>
         if (font != null) tmp.font = font;
         tmp.text = content;
         tmp.fontSize = fontSize;
-        tmp.fontStyle = FontStyles.Bold;
         tmp.color = color;
         tmp.alignment = align;
         tmp.richText = true;
@@ -646,8 +1006,8 @@ public class HudManager : Manager<HudManager>
         else
         {
             _respawnBanner.gameObject.SetActive(true);
-            string killerInfo = string.IsNullOrEmpty(e.eKillerName) ? "ÉLIMINÉ" : $"ÉLIMINÉ PAR <color=#EB3B5A>{e.eKillerName}</color>";
-            _respawnBannerText.text = $"{killerInfo}\n<size=14><color=#9EACBE>RÉAPPARITION DANS {e.eRemainingSeconds:0.0}s</color></size>";
+            string killerInfo = string.IsNullOrEmpty(e.eKillerName) ? "ÉLIMINÉ" : $"ÉLIMINÉ PAR <color=#FF5E2B>{e.eKillerName}</color>";
+            _respawnBannerText.text = $"{killerInfo}\n<size=14><color=#98A5B0>RÉAPPARITION DANS {e.eRemainingSeconds:0.0}s</color></size>";
         }
     }
 

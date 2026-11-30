@@ -27,7 +27,7 @@ namespace InputSystem
 
         private void Awake()
         {
-            // Force DynamicUpdate so mouse delta & key presses update every rendered frame (not FixedUpdate 50Hz)
+            GameSettings.EnsureLoaded();
             if (UnityEngine.InputSystem.InputSystem.settings != null &&
                 UnityEngine.InputSystem.InputSystem.settings.updateMode != InputSettings.UpdateMode.ProcessEventsInDynamicUpdate)
             {
@@ -35,7 +35,7 @@ namespace InputSystem
             }
         }
 
-        // Legacy SendMessages callbacks kept as no-op / gamepad fallback so PlayerInput component never throws
+        // Legacy SendMessages callbacks kept as no-op so PlayerInput component never throws
         public void OnMove(InputValue value) { }
         public void MoveInput(Vector2 newMoveDirection) { move = newMoveDirection; }
         public void OnLook(InputValue value) { }
@@ -108,47 +108,58 @@ namespace InputSystem
             }
             look = rawLook;
 
-            // 2. Crisp physical scan-code movement (automatically ZQSD on AZERTY and WASD on QWERTY + Arrows)
+            // 2. Customizable keyboard bindings (via GameSettings) + Arrow keys secondary support
             Vector2 rawMove = Vector2.zero;
             if (kb != null)
             {
-                if (kb.dKey.isPressed || kb.rightArrowKey.isPressed) rawMove.x += 1f;
-                if (kb.aKey.isPressed || kb.leftArrowKey.isPressed) rawMove.x -= 1f;
-                if (kb.wKey.isPressed || kb.upArrowKey.isPressed) rawMove.y += 1f;
-                if (kb.sKey.isPressed || kb.downArrowKey.isPressed) rawMove.y -= 1f;
+                if (GameSettings.IsActionHeld(kb, BindableAction.MoveRight) || kb.rightArrowKey.isPressed) rawMove.x += 1f;
+                if (GameSettings.IsActionHeld(kb, BindableAction.MoveLeft) || kb.leftArrowKey.isPressed) rawMove.x -= 1f;
+                if (GameSettings.IsActionHeld(kb, BindableAction.MoveForward) || kb.upArrowKey.isPressed) rawMove.y += 1f;
+                if (GameSettings.IsActionHeld(kb, BindableAction.MoveBackward) || kb.downArrowKey.isPressed) rawMove.y -= 1f;
 
-                sprint = kb.leftShiftKey.isPressed;
+                sprint = GameSettings.IsActionHeld(kb, BindableAction.Sprint);
 
-                if (kb.spaceKey.wasPressedThisFrame)
+                if (GameSettings.WasActionPressedThisFrame(kb, BindableAction.Jump))
                 {
                     _jumpBufferUntil = Time.time + 0.14f;
                     _crouchToggled = false;
                 }
 
-                if (kb.rKey.wasPressedThisFrame)
+                if (GameSettings.WasActionPressedThisFrame(kb, BindableAction.Reload))
                 {
                     reloadPressedThisFrame = true;
                 }
 
-                if (kb.cKey.wasPressedThisFrame)
+                if (GameSettings.CrouchToggleMode)
                 {
-                    _crouchToggled = !_crouchToggled;
+                    if (GameSettings.WasActionPressedThisFrame(kb, BindableAction.Crouch))
+                    {
+                        _crouchToggled = !_crouchToggled;
+                    }
+                    crouchActive = _crouchToggled || kb.leftCtrlKey.isPressed;
+                }
+                else
+                {
+                    _crouchToggled = false;
+                    crouchActive = GameSettings.IsActionHeld(kb, BindableAction.Crouch) || kb.leftCtrlKey.isPressed;
                 }
 
-                crouchActive = _crouchToggled || kb.leftCtrlKey.isPressed;
                 if (sprint && rawMove.sqrMagnitude > 0.01f)
                 {
                     _crouchToggled = false;
-                    crouchActive = kb.leftCtrlKey.isPressed;
+                    if (GameSettings.CrouchToggleMode)
+                    {
+                        crouchActive = kb.leftCtrlKey.isPressed;
+                    }
                 }
 
-                if (kb.gKey.wasPressedThisFrame)
+                if (GameSettings.WasActionPressedThisFrame(kb, BindableAction.Grenade))
                 {
                     grenadePressedThisFrame = true;
                 }
 
-                if (kb.digit1Key.wasPressedThisFrame) weaponSwitchRequest = 1;
-                else if (kb.digit2Key.wasPressedThisFrame) weaponSwitchRequest = 2;
+                if (GameSettings.WasActionPressedThisFrame(kb, BindableAction.Weapon1)) weaponSwitchRequest = 1;
+                else if (GameSettings.WasActionPressedThisFrame(kb, BindableAction.Weapon2)) weaponSwitchRequest = 2;
             }
 
             if (pad != null)

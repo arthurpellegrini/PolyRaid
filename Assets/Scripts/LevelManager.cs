@@ -28,6 +28,7 @@ public class LevelManager : Manager<LevelManager>
     private NetworkObject _currentMapNo;
     private List<Transform> _spawnTransforms;
     private int _randomSpawnNumber;
+    private ArenaLightingMode _lastAppliedLightingMode = (ArenaLightingMode)(-1);
 
     public int CurrentMapIndex => Mathf.Clamp(_currentMapId.Value, 0, Mathf.Max(0, (allMapsPrefab?.Count ?? 1) - 1));
     public string CurrentMapName => CurrentMapIndex < MapDisplayNames.Length ? MapDisplayNames[CurrentMapIndex] : $"Map {CurrentMapIndex + 1}";
@@ -55,6 +56,7 @@ public class LevelManager : Manager<LevelManager>
         if (allMapsPrefab == null || allMapsPrefab.Count == 0) RegisterMaps();
 
         _currentMapId.OnValueChanged += OnMapIdChanged;
+        GameSettings.OnSettingsChanged += OnGameSettingsChanged;
 
         if (IsServer)
         {
@@ -66,13 +68,51 @@ public class LevelManager : Manager<LevelManager>
         }
 
         UpdateSpawnTransforms();
+        StartCoroutine(ApplyArenaLightingWhenReadyCoroutine());
     }
 
     public override void OnNetworkDespawn()
     {
         _currentMapId.OnValueChanged -= OnMapIdChanged;
+        GameSettings.OnSettingsChanged -= OnGameSettingsChanged;
+        _lastAppliedLightingMode = (ArenaLightingMode)(-1);
+        ArenaLightingDirector.RestoreMenuLighting();
         CleanupLocalMapReference();
         base.OnNetworkDespawn();
+    }
+
+    private void OnGameSettingsChanged()
+    {
+        if (!IsSpawned) return;
+        if (GameSettings.LightingMode != _lastAppliedLightingMode)
+        {
+            ApplyLightingToCurrentArena();
+        }
+    }
+
+    private IEnumerator ApplyArenaLightingWhenReadyCoroutine()
+    {
+        // Wait up to a few frames on clients if replicated Map NetworkObject arrives slightly after LevelManager
+        for (int i = 0; i < 20; i++)
+        {
+            Map active = _currentMap != null ? _currentMap : FindAnyObjectByType<Map>();
+            if (active != null)
+            {
+                _currentMap = active;
+                UpdateSpawnTransforms();
+                ApplyLightingToCurrentArena();
+                yield break;
+            }
+            yield return null;
+        }
+        ApplyLightingToCurrentArena();
+    }
+
+    private void ApplyLightingToCurrentArena()
+    {
+        Map active = _currentMap != null ? _currentMap : FindAnyObjectByType<Map>();
+        _lastAppliedLightingMode = GameSettings.LightingMode;
+        ArenaLightingDirector.ApplyToArena(active);
     }
 
     private void OnMapIdChanged(int previousValue, int newValue)
@@ -229,6 +269,8 @@ public class LevelManager : Manager<LevelManager>
 
     protected override void GameMainMenu(GameMainMenuEvent e)
     {
+        _lastAppliedLightingMode = (ArenaLightingMode)(-1);
+        ArenaLightingDirector.RestoreMenuLighting();
         DespawnServerMap();
     }
 }

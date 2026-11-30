@@ -30,6 +30,29 @@ public enum BotDifficulty
     Veteran = 3
 }
 
+public enum ArenaLightingMode
+{
+    NeonSunset = 0,
+    NeonNight = 1,
+    TacticalDay = 2
+}
+
+public enum BindableAction
+{
+    MoveForward = 0,
+    MoveBackward = 1,
+    MoveLeft = 2,
+    MoveRight = 3,
+    Jump = 4,
+    Sprint = 5,
+    Crouch = 6,
+    Reload = 7,
+    Grenade = 8,
+    Weapon1 = 9,
+    Weapon2 = 10,
+    Scoreboard = 11
+}
+
 public enum PlayerState
 {
     Iddle,

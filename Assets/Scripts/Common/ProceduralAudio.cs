@@ -17,10 +17,12 @@ public static class ProceduralAudio
     private static AudioClip _grenadeBeep;
     private static AudioClip _grenadeBoom;
     private static AudioClip _hurtThud;
+    private static AudioClip _uiClick;
 
     public static AudioClip RifleShot => _rifleShot != null ? _rifleShot : (_rifleShot = BuildGunshot("RifleShot", 0.14f, 165f, 48f, 0.85f));
     public static AudioClip PistolShot => _pistolShot != null ? _pistolShot : (_pistolShot = BuildGunshot("PistolShot", 0.11f, 240f, 70f, 0.70f));
     public static AudioClip DryFire => _dryFire != null ? _dryFire : (_dryFire = BuildClick("DryFire", 0.03f, 1100f));
+    public static AudioClip UiClick => _uiClick != null ? _uiClick : (_uiClick = BuildClick("UiClick", 0.025f, 1480f));
     public static AudioClip Reload => _reload != null ? _reload : (_reload = BuildReload("Reload"));
     public static AudioClip Hitmarker => _hitmarker != null ? _hitmarker : (_hitmarker = BuildHitmarker("Hitmarker"));
     public static AudioClip KillSting => _killSting != null ? _killSting : (_killSting = BuildKillSting("KillSting"));

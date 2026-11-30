@@ -83,6 +83,10 @@ namespace Player
         private bool _isCrouching;
         public bool IsCrouching => _isCrouching;
         public bool IsLocalHuman => IsOwner && NetworkObject != null && NetworkObject.IsPlayerObject && (_networkHealth == null || !_networkHealth.IsBot.Value);
+        public bool IsAiming => _input != null && _input.aimHeld && (_weapon == null || !_weapon.IsReloading);
+        public bool IsSprinting => _input != null && _input.sprint && !_isCrouching && !IsAiming && _speed > 6.0f;
+        public float PlanarSpeed => _speed;
+        public static PlayerController LocalInstance { get; private set; }
         public Animator CharacterAnimator => _animator;
         public int AnimVelXHash => _xVelHash;
         public int AnimVelYHash => _yVelHash;
@@ -161,6 +165,7 @@ namespace Player
             }
 
             // Local Owner FPS Setup (disable legacy PlayerInput SendMessages so raw 1:1 polling is never overwritten)
+            LocalInstance = this;
             if (_playerInput != null) _playerInput.enabled = false;
             AcquireMainCameraForFirstPerson();
             SetupLocalFpsCameraAndViewmodel();
@@ -187,6 +192,7 @@ namespace Player
             NetworkActiveWeapon.OnValueChanged -= OnNetworkWeaponChanged;
             if (IsLocalHuman)
             {
+                if (LocalInstance == this) LocalInstance = null;
                 RestoreMainCameraBrain();
             }
             base.OnNetworkDespawn();
@@ -533,9 +539,10 @@ namespace Player
         {
             if (_input == null || _input.look.sqrMagnitude < 0.0001f) return;
 
-            float baseSens = MenuManager.Instance != null ? MenuManager.Instance.MouseSensitivity : 0.15f;
-            bool invertY = MenuManager.Instance != null && MenuManager.Instance.InvertMouseY;
-            float adsMultiplier = _input.aimHeld ? 0.65f : 1.0f;
+            GameSettings.EnsureLoaded();
+            float baseSens = GameSettings.MouseSensitivity;
+            bool invertY = GameSettings.InvertMouseY;
+            float adsMultiplier = _input.aimHeld ? GameSettings.AdsSensitivityMultiplier : 1.0f;
             float sens = baseSens * adsMultiplier;
 
             float pitchSign = invertY ? 1f : -1f;
@@ -567,9 +574,11 @@ namespace Player
 
             if (_mainCameraComponent != null)
             {
+                float hipFov = GameSettings.BaseFov;
+                float adsFov = Mathf.Max(46f, hipFov - 22f);
                 bool aiming = _input != null && _input.aimHeld && (_weapon == null || !_weapon.IsReloading);
                 bool sprinting = _input != null && _input.sprint && !_isCrouching && !aiming && _input.move.y > 0.1f;
-                float targetFov = aiming ? AdsFov : (sprinting ? BaseHipFov + 5f : BaseHipFov);
+                float targetFov = aiming ? adsFov : (sprinting ? hipFov + 5f : hipFov);
                 _currentFov = Mathf.Lerp(_currentFov, targetFov, Time.deltaTime * 14f);
                 _mainCameraComponent.fieldOfView = _currentFov;
             }
