@@ -392,7 +392,8 @@ public class PlayerNetworkHealth : NetworkBehaviour
             {
                 eTitle = $"SÉRIE DE {streakCount} KILLS — {name} PRÊT !",
                 eSubtitle = $"APPUYEZ SUR [{key}] POUR DÉPLOYER",
-                eIsAlert = false
+                eIsAlert = false,
+                eStreakType = type
             });
         }
     }

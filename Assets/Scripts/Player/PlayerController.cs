@@ -698,8 +698,12 @@ namespace Player
         [Rpc(SendTo.Everyone)]
         private void BroadcastWeaponShotRpc(Vector3 endPoint, int weaponType)
         {
-            if (IsLocalHuman || _weapon == null) return;
-            _weapon.PlayRemoteShotEffects(endPoint, (WeaponType)weaponType);
+            if (IsLocalHuman) return;
+            MinimapRadarSystem.RegisterGunfirePing(NetworkObjectId, transform.position, 2.4f);
+            if (_weapon != null)
+            {
+                _weapon.PlayRemoteShotEffects(endPoint, (WeaponType)weaponType);
+            }
         }
 
         public void TriggerCameraShake(float intensity, float duration)

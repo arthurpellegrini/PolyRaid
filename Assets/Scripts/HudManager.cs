@@ -93,11 +93,13 @@ public class HudManager : Manager<HudManager>
     private readonly List<ScoreboardRow> _scoreboardRows = new List<ScoreboardRow>();
     private float _scoreboardNextRefresh;
 
-    // CoD Killstreak Stack, Callout Banner & UAV 2D Radar Diamonds
+    // CoD Killstreak Stack, Icons, Callout Banner & UAV 2D Radar Diamonds
     private TMP_Text _streakCounterText;
     private RectTransform _uavActivePill;
     private TMP_Text _uavActiveTimerText;
     private readonly Image[] _streakTierBgs = new Image[3];
+    private readonly Image[] _streakTierIconBgs = new Image[3];
+    private readonly Image[] _streakTierIcons = new Image[3];
     private readonly TMP_Text[] _streakTierTexts = new TMP_Text[3];
     private int _currentStreakCount;
     private int _availableStreaksMask;
@@ -105,12 +107,34 @@ public class HudManager : Manager<HudManager>
     private RectTransform _streakCalloutBanner;
     private CanvasGroup _streakCalloutGroup;
     private Image _streakCalloutAccent;
+    private Image _streakCalloutIcon;
     private TMP_Text _streakCalloutTitle;
     private TMP_Text _streakCalloutSubtitle;
     private Coroutine _streakBannerRoutine;
 
     private RectTransform _uavRadarLayer;
     private readonly List<UavDiamondMarker> _uavMarkers = new List<UavDiamondMarker>();
+
+    // Top-Left Call of Duty Tactical Minimap Radar
+    private const float MinimapHalfViewportPx = 86f;
+    private const float MinimapRangeMeters = 36f;
+    private RectTransform _minimapFrame;
+    private Image _minimapTopFlare;
+    private TMP_Text _minimapArenaNameText;
+    private RectTransform _minimapPivotRt;
+    private RawImage _minimapBlueprintImg;
+    private RectTransform _minimapBlueprintRt;
+    private RectTransform _minimapSweepLineRt;
+    private RectTransform _minimapNorthBadgeRt;
+    private readonly List<MinimapBlipRefs> _minimapEnemyBlips = new List<MinimapBlipRefs>();
+    private readonly List<MinimapBlipRefs> _minimapTurretBlips = new List<MinimapBlipRefs>();
+    private readonly List<RectTransform> _minimapStrikeCircles = new List<RectTransform>();
+
+    private class MinimapBlipRefs
+    {
+        public RectTransform Root;
+        public Image Img;
+    }
 
     private class UavDiamondMarker
     {
@@ -200,9 +224,10 @@ public class HudManager : Manager<HudManager>
             _hpTrailFillRt.anchorMax = new Vector2(_trailHpRatio, 1f);
         }
 
-        // 3. Dynamic Crosshair Spread & Live Stance Badge
+        // 3. Dynamic Crosshair Spread, Stance, UAV Diamonds & Top-Left CoD Minimap
         UpdateDynamicReticleAndStance(dt);
         UpdateUavRadarDiamonds();
+        UpdateTacticalMinimap(dt);
 
         // 4. Expire Killfeed entries
         for (int i = _killFeedItems.Count - 1; i >= 0; i--)
@@ -498,8 +523,9 @@ public class HudManager : Manager<HudManager>
         }
 
         string actKey = GameSettings.GetKeyDisplayLabel(BindableAction.ActivateKillstreak);
-        string[] names = { "3 · UAV RECON", "5 · TOURELLE AUTO", "7 · FRAPPE AÉRIENNE" };
+        string[] names = { "3 · UAV RECON", "5 · TOURELLE", "7 · FRAPPE AÉR." };
         string[] slotKeys = { "3", "4", "5" };
+        KillstreakType[] types = { KillstreakType.UavRecon, KillstreakType.SentryTurret, KillstreakType.AirStrike };
 
         // Highlight highest ready slot with the main [V] trigger hint
         int highestReadyIdx = -1;
@@ -517,14 +543,24 @@ public class HudManager : Manager<HudManager>
             bool ready = (_availableStreaksMask & (1 << i)) != 0;
             if (_streakTierBgs[i] != null)
             {
-                _streakTierBgs[i].color = ready ? Palette.NeonOrange : Palette.SlateDark;
+                _streakTierBgs[i].color = ready ? new Color(0.18f, 0.11f, 0.09f, 0.96f) : Palette.SlateDark;
+            }
+            if (_streakTierIconBgs[i] != null)
+            {
+                _streakTierIconBgs[i].color = ready ? Palette.NeonOrange : Palette.SurfaceElevated;
+            }
+            if (_streakTierIcons[i] != null)
+            {
+                Sprite sp = MinimapRadarSystem.GetKillstreakIcon(types[i]);
+                if (sp != null) _streakTierIcons[i].sprite = sp;
+                _streakTierIcons[i].color = ready ? Palette.NeutralLight : Palette.MutedText;
             }
             if (_streakTierTexts[i] != null)
             {
                 string keyTag = ready
-                    ? (i == highestReadyIdx ? $"[{actKey}] PRÊT" : $"[{slotKeys[i]}] PRÊT")
+                    ? (i == highestReadyIdx ? $"<color=#FF5E2B>[{actKey}]</color> PRÊT" : $"<color=#FFA02E>[{slotKeys[i]}]</color> PRÊT")
                     : "";
-                _streakTierTexts[i].text = ready ? $"{names[i]}   {keyTag}" : names[i];
+                _streakTierTexts[i].text = ready ? $"{names[i]}  {keyTag}" : names[i];
                 _streakTierTexts[i].color = ready ? Palette.NeutralLight : Palette.MutedText;
             }
         }
@@ -670,9 +706,11 @@ public class HudManager : Manager<HudManager>
         _modernScoreText = CreateOverlayText("ValScore", topHeader, displayFont, "0", 22f, Palette.CombatAmber,
             new Vector2(1f, 0f), new Vector2(-18f, 6f), new Vector2(110f, 28f), TextAlignmentOptions.Right, new Vector2(1f, 0f));
 
-        // 3. Top-Left Discreet Telemetry Pill (#SESSION + FPS)
+        // 3. Top-Left CoD Tactical Minimap Radar + Discreet Telemetry Pill docked right below it
+        BuildTacticalMinimap(rootRt, displayFont, bodyFont);
+
         RectTransform telemetryBox = CreateBox("TopLeftTelemetry", rootRt,
-            new Vector2(0f, 1f), new Vector2(20f, -16f), new Vector2(190f, 28f), Palette.SlateDark, new Vector2(0f, 1f));
+            new Vector2(0f, 1f), new Vector2(20f, -208f), new Vector2(186f, 26f), Palette.SlateDark, new Vector2(0f, 1f));
         CreateBox("LeftTick", telemetryBox, new Vector2(0f, 0.5f), Vector2.zero, new Vector2(3f, 28f), Palette.NeonOrange, new Vector2(0f, 0.5f));
         _modernTelemetryText = CreateOverlayText("TelemetryText", telemetryBox, bodyFont, "<color=#FF5E2B>#---</color>   ·   60 FPS", 12f, Palette.MutedText,
             new Vector2(0.5f, 0.5f), new Vector2(4f, 0f), new Vector2(172f, 24f), TextAlignmentOptions.Left);
@@ -854,50 +892,357 @@ public class HudManager : Manager<HudManager>
 
         // Right-Side CoD Killstreak Stack (anchored cleanly above BottomRightArsenal)
         RectTransform stackRoot = CreateBox("KillstreakStack", rootRt,
-            new Vector2(1f, 0f), new Vector2(-24f, 132f), new Vector2(236f, 128f), Color.clear, new Vector2(1f, 0f));
+            new Vector2(1f, 0f), new Vector2(-24f, 132f), new Vector2(252f, 134f), Color.clear, new Vector2(1f, 0f));
 
         // Streak counter header
         RectTransform hdrPill = CreateBox("StreakHeader", stackRoot,
-            new Vector2(1f, 1f), Vector2.zero, new Vector2(132f, 22f), Palette.SurfacePanel, new Vector2(1f, 1f));
+            new Vector2(1f, 1f), Vector2.zero, new Vector2(138f, 22f), Palette.SurfacePanel, new Vector2(1f, 1f));
         _streakCounterText = CreateOverlayText("StreakCountTxt", hdrPill, displayFont, "SÉRIE : 0", 13.5f, Palette.MutedText,
-            new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(120f, 20f), TextAlignmentOptions.Center);
+            new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(126f, 20f), TextAlignmentOptions.Center);
 
-        // 3 Tier Slots (bottom = 3 UAV, middle = 5 Sentry, top = 7 AirStrike)
+        // 3 Tier Slots with Dedicated Icons (bottom = 3 UAV, middle = 5 Sentry, top = 7 AirStrike)
+        KillstreakType[] iconTypes = { KillstreakType.UavRecon, KillstreakType.SentryTurret, KillstreakType.AirStrike };
         for (int i = 0; i < 3; i++)
         {
-            float yPos = i * 31f;
+            float yPos = i * 34f;
             RectTransform tierRt = CreateBox($"StreakTier_{i}", stackRoot,
-                new Vector2(1f, 0f), new Vector2(0f, yPos), new Vector2(236f, 27f), Palette.SlateDark, new Vector2(1f, 0f));
-            CreateBox("RightTick", tierRt, new Vector2(1f, 0.5f), Vector2.zero, new Vector2(3f, 27f), Palette.CombatAmber, new Vector2(1f, 0.5f));
+                new Vector2(1f, 0f), new Vector2(0f, yPos), new Vector2(252f, 30f), Palette.SlateDark, new Vector2(1f, 0f));
+            CreateBox("RightTick", tierRt, new Vector2(1f, 0.5f), Vector2.zero, new Vector2(3f, 30f), Palette.NeonOrange, new Vector2(1f, 0.5f));
+
+            // Left Icon Square inside Tier Card
+            RectTransform iconBadge = CreateBox("IconBox", tierRt,
+                new Vector2(0f, 0.5f), new Vector2(3f, 0f), new Vector2(26f, 26f), Palette.SurfaceElevated, new Vector2(0f, 0.5f));
+            _streakTierIconBgs[i] = iconBadge.GetComponent<Image>();
+
+            GameObject icGo = new GameObject("StreakSprite", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+            icGo.transform.SetParent(iconBadge, false);
+            RectTransform icRt = icGo.GetComponent<RectTransform>();
+            icRt.anchorMin = Vector2.zero;
+            icRt.anchorMax = Vector2.one;
+            icRt.offsetMin = new Vector2(2f, 2f);
+            icRt.offsetMax = new Vector2(-2f, -2f);
+            Image icImg = icGo.GetComponent<Image>();
+            icImg.preserveAspect = true;
+            icImg.raycastTarget = false;
+            Sprite sp = MinimapRadarSystem.GetKillstreakIcon(iconTypes[i]);
+            if (sp != null) icImg.sprite = sp;
+            _streakTierIcons[i] = icImg;
 
             _streakTierBgs[i] = tierRt.GetComponent<Image>();
             _streakTierTexts[i] = CreateOverlayText("TierTxt", tierRt, bodyFont, "", 11.5f, Palette.MutedText,
-                new Vector2(0.5f, 0.5f), new Vector2(-2f, 0f), new Vector2(216f, 22f), TextAlignmentOptions.Right);
+                new Vector2(1f, 0.5f), new Vector2(-10f, 0f), new Vector2(206f, 24f), TextAlignmentOptions.Right, new Vector2(1f, 0.5f));
         }
 
         // Active UAV Countdown Pill right above KillstreakStack
         _uavActivePill = CreateBox("UavActiveBadge", rootRt,
-            new Vector2(1f, 0f), new Vector2(-24f, 266f), new Vector2(236f, 26f), Palette.SlateDark, new Vector2(1f, 0f));
+            new Vector2(1f, 0f), new Vector2(-24f, 272f), new Vector2(252f, 26f), Palette.SlateDark, new Vector2(1f, 0f));
         CreateBox("CyanBar", _uavActivePill, new Vector2(1f, 0.5f), Vector2.zero, new Vector2(4f, 26f), Palette.AccentCyan, new Vector2(1f, 0.5f));
         _uavActiveTimerText = CreateOverlayText("UavTimerTxt", _uavActivePill, displayFont, "UAV RADAR ACTIF", 14f, Palette.AccentCyan,
-            new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(218f, 22f), TextAlignmentOptions.Center);
+            new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(236f, 22f), TextAlignmentOptions.Center);
         _uavActivePill.gameObject.SetActive(false);
 
-        // Top-Center Animated CoD Radio Callout Banner (below TopMatchHeader)
+        // Top-Center Animated CoD Radio Callout Banner (below TopMatchHeader) + Streak Icon
         _streakCalloutBanner = CreateBox("KillstreakCalloutBanner", rootRt,
-            new Vector2(0.5f, 1f), new Vector2(0f, -82f), new Vector2(510f, 56f), Palette.SlateDark, new Vector2(0.5f, 1f));
+            new Vector2(0.5f, 1f), new Vector2(0f, -82f), new Vector2(540f, 58f), Palette.SlateDark, new Vector2(0.5f, 1f));
         _streakCalloutGroup = _streakCalloutBanner.gameObject.AddComponent<CanvasGroup>();
         RectTransform topStripe = CreateBox("CalloutStripe", _streakCalloutBanner,
-            new Vector2(0.5f, 1f), Vector2.zero, new Vector2(510f, 3f), Palette.NeonOrange, new Vector2(0.5f, 1f));
+            new Vector2(0.5f, 1f), Vector2.zero, new Vector2(540f, 3f), Palette.NeonOrange, new Vector2(0.5f, 1f));
         _streakCalloutAccent = topStripe.GetComponent<Image>();
 
+        GameObject bannerIcGo = new GameObject("CalloutIcon", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+        bannerIcGo.transform.SetParent(_streakCalloutBanner, false);
+        RectTransform bannerIcRt = bannerIcGo.GetComponent<RectTransform>();
+        bannerIcRt.anchorMin = new Vector2(0f, 0.5f);
+        bannerIcRt.anchorMax = new Vector2(0f, 0.5f);
+        bannerIcRt.pivot = new Vector2(0f, 0.5f);
+        bannerIcRt.anchoredPosition = new Vector2(16f, -1f);
+        bannerIcRt.sizeDelta = new Vector2(38f, 38f);
+        _streakCalloutIcon = bannerIcGo.GetComponent<Image>();
+        _streakCalloutIcon.preserveAspect = true;
+        _streakCalloutIcon.raycastTarget = false;
+
         _streakCalloutTitle = CreateOverlayText("CalloutTitle", _streakCalloutBanner, displayFont, "", 19f, Palette.NeonOrange,
-            new Vector2(0.5f, 1f), new Vector2(0f, -6f), new Vector2(486f, 26f), TextAlignmentOptions.Center, new Vector2(0.5f, 1f));
+            new Vector2(0f, 1f), new Vector2(66f, -7f), new Vector2(456f, 26f), TextAlignmentOptions.Left, new Vector2(0f, 1f));
         _streakCalloutSubtitle = CreateOverlayText("CalloutSub", _streakCalloutBanner, bodyFont, "", 12f, Palette.NeutralLight,
-            new Vector2(0.5f, 0f), new Vector2(0f, 6f), new Vector2(486f, 20f), TextAlignmentOptions.Center, new Vector2(0.5f, 0f));
+            new Vector2(0f, 0f), new Vector2(66f, 7f), new Vector2(456f, 20f), TextAlignmentOptions.Left, new Vector2(0f, 0f));
         _streakCalloutBanner.gameObject.SetActive(false);
 
         RefreshKillstreakStackUI();
+    }
+
+    private void BuildTacticalMinimap(RectTransform rootRt, TMP_FontAsset displayFont, TMP_FontAsset bodyFont)
+    {
+        _minimapFrame = CreateBox("TopLeft_CoDMinimap", rootRt,
+            new Vector2(0f, 1f), new Vector2(20f, -16f), new Vector2(186f, 186f), Palette.SlateDark, new Vector2(0f, 1f));
+
+        RectTransform flare = CreateBox("TopFlare", _minimapFrame,
+            new Vector2(0.5f, 1f), Vector2.zero, new Vector2(186f, 3f), Palette.NeonOrange, new Vector2(0.5f, 1f));
+        _minimapTopFlare = flare.GetComponent<Image>();
+
+        // Masked inner radar viewport (172 x 172 px -> HalfViewportPx = 86f)
+        GameObject vpGo = new GameObject("RadarViewport", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image), typeof(RectMask2D));
+        vpGo.transform.SetParent(_minimapFrame, false);
+        RectTransform vpRt = vpGo.GetComponent<RectTransform>();
+        vpRt.anchorMin = new Vector2(0.5f, 0.5f);
+        vpRt.anchorMax = new Vector2(0.5f, 0.5f);
+        vpRt.anchoredPosition = new Vector2(0f, -1f);
+        vpRt.sizeDelta = new Vector2(MinimapHalfViewportPx * 2f, MinimapHalfViewportPx * 2f);
+        Image vpBg = vpGo.GetComponent<Image>();
+        vpBg.color = new Color(0.05f, 0.08f, 0.10f, 0.96f);
+        vpBg.raycastTarget = false;
+
+        // Rotating World Blueprint Layer inside Viewport
+        GameObject pivotGo = new GameObject("WorldBlueprintPivot", typeof(RectTransform));
+        pivotGo.transform.SetParent(vpRt, false);
+        _minimapPivotRt = pivotGo.GetComponent<RectTransform>();
+        _minimapPivotRt.anchorMin = new Vector2(0.5f, 0.5f);
+        _minimapPivotRt.anchorMax = new Vector2(0.5f, 0.5f);
+        _minimapPivotRt.sizeDelta = Vector2.zero;
+
+        GameObject bpGo = new GameObject("BlueprintRawImage", typeof(RectTransform), typeof(CanvasRenderer), typeof(RawImage));
+        bpGo.transform.SetParent(_minimapPivotRt, false);
+        _minimapBlueprintRt = bpGo.GetComponent<RectTransform>();
+        _minimapBlueprintRt.anchorMin = new Vector2(0.5f, 0.5f);
+        _minimapBlueprintRt.anchorMax = new Vector2(0.5f, 0.5f);
+        _minimapBlueprintImg = bpGo.GetComponent<RawImage>();
+        _minimapBlueprintImg.raycastTarget = false;
+
+        // Subtle radar range ring + crosshair hairlines
+        CreateBox("CrosshairH", vpRt, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(172f, 1f), new Color(1f, 1f, 1f, 0.06f));
+        CreateBox("CrosshairV", vpRt, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(1f, 172f), new Color(1f, 1f, 1f, 0.06f));
+
+        // FOV Vision Cone Rays (+34 deg / -34 deg from center pointing UP)
+        RectTransform fovL = CreateBox("FovRayL", vpRt, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(1.5f, 74f), new Color(0.95f, 0.97f, 1f, 0.18f), new Vector2(0.5f, 0f));
+        fovL.localRotation = Quaternion.Euler(0f, 0f, 34f);
+        RectTransform fovR = CreateBox("FovRayR", vpRt, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(1.5f, 74f), new Color(0.95f, 0.97f, 1f, 0.18f), new Vector2(0.5f, 0f));
+        fovR.localRotation = Quaternion.Euler(0f, 0f, -34f);
+
+        // Rotating UAV Sonar Sweep Line
+        _minimapSweepLineRt = CreateBox("UavSonarSweepLine", vpRt,
+            new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(2.5f, 92f),
+            new Color(Palette.AccentCyan.r, Palette.AccentCyan.g, Palette.AccentCyan.b, 0.65f), new Vector2(0.5f, 0f));
+        _minimapSweepLineRt.gameObject.SetActive(false);
+
+        // Incoming AirStrike Danger Zone Indicators (pool of 3)
+        _minimapStrikeCircles.Clear();
+        for (int s = 0; s < 3; s++)
+        {
+            RectTransform sz = CreateBox($"StrikeZone_{s}", vpRt,
+                new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(36f, 36f),
+                new Color(Palette.DangerCrimson.r, Palette.DangerCrimson.g, Palette.DangerCrimson.b, 0.35f));
+            sz.localRotation = Quaternion.Euler(0f, 0f, 45f);
+            sz.gameObject.SetActive(false);
+            _minimapStrikeCircles.Add(sz);
+        }
+
+        // Deployed Sentry Turret Icons on Minimap (pool of 4)
+        _minimapTurretBlips.Clear();
+        Sprite sentrySp = MinimapRadarSystem.GetKillstreakIcon(KillstreakType.SentryTurret);
+        for (int t = 0; t < 4; t++)
+        {
+            RectTransform tRt = CreateBox($"TurretBlip_{t}", vpRt, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(15f, 15f), Palette.AccentCyan);
+            Image tImg = tRt.GetComponent<Image>();
+            if (sentrySp != null)
+            {
+                tImg.sprite = sentrySp;
+                tImg.preserveAspect = true;
+            }
+            tRt.gameObject.SetActive(false);
+            _minimapTurretBlips.Add(new MinimapBlipRefs { Root = tRt, Img = tImg });
+        }
+
+        // Enemy / Bot Blips (Gunfire Pings + UAV Sweep Diamonds, pool of 10)
+        _minimapEnemyBlips.Clear();
+        for (int e = 0; e < 10; e++)
+        {
+            RectTransform bRt = CreateBox($"EnemyBlip_{e}", vpRt, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(9f, 9f), Palette.DangerCrimson);
+            bRt.localRotation = Quaternion.Euler(0f, 0f, 45f);
+            bRt.gameObject.SetActive(false);
+            _minimapEnemyBlips.Add(new MinimapBlipRefs { Root = bRt, Img = bRt.GetComponent<Image>() });
+        }
+
+        // Local Player Center Chevron (always centered, pointing UP = view direction)
+        RectTransform selfShadow = CreateBox("SelfOutline", vpRt, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(11f, 11f), Palette.SlateDark);
+        selfShadow.localRotation = Quaternion.Euler(0f, 0f, 45f);
+        RectTransform selfCore = CreateBox("SelfCore", vpRt, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(7.5f, 7.5f), Palette.AccentCyan);
+        selfCore.localRotation = Quaternion.Euler(0f, 0f, 45f);
+        CreateBox("SelfNose", vpRt, new Vector2(0.5f, 0.5f), new Vector2(0f, 5.5f), new Vector2(3f, 5f), Palette.NeutralLight);
+
+        // Orbiting North ('N') Cardinal Badge + Arena Footer Tag
+        _minimapNorthBadgeRt = CreateBox("CompassNorthPill", vpRt, new Vector2(0.5f, 0.5f), new Vector2(0f, 76f), new Vector2(16f, 15f), Palette.SlateDark);
+        CreateOverlayText("N_Txt", _minimapNorthBadgeRt, displayFont, "N", 11.5f, Palette.NeonOrange,
+            new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(16f, 15f), TextAlignmentOptions.Center);
+
+        RectTransform mapNameStrip = CreateBox("ArenaNameFooter", vpRt,
+            new Vector2(0.5f, 0f), Vector2.zero, new Vector2(172f, 18f), new Color(0.05f, 0.07f, 0.09f, 0.84f), new Vector2(0.5f, 0f));
+        _minimapArenaNameText = CreateOverlayText("ArenaNameTxt", mapNameStrip, bodyFont, "RADAR TACTIQUE", 9.5f, Palette.MutedText,
+            new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(162f, 16f), TextAlignmentOptions.Center);
+    }
+
+    private void UpdateTacticalMinimap(float dt)
+    {
+        if (_minimapFrame == null) return;
+
+        PlayerController local = PlayerController.LocalInstance;
+        if (local == null) return;
+
+        MinimapRadarSystem.PruneExpiredPings();
+
+        Vector3 playerPos = local.transform.position;
+        Camera cam = Camera.main;
+        float yawDeg = cam != null ? cam.transform.eulerAngles.y : local.transform.eulerAngles.y;
+        float pxPerMeter = MinimapHalfViewportPx / MinimapRangeMeters;
+
+        // 1. Update Blueprint Texture alignment & rotation (0ms GPU cost!)
+        if (_minimapBlueprintImg != null && MinimapRadarSystem.BlueprintTexture != null)
+        {
+            if (_minimapBlueprintImg.texture != MinimapRadarSystem.BlueprintTexture)
+            {
+                _minimapBlueprintImg.texture = MinimapRadarSystem.BlueprintTexture;
+            }
+            float fullWorldMeters = MinimapRadarSystem.BlueprintHalfExtent * 2f;
+            float bpSizePx = fullWorldMeters * pxPerMeter;
+            _minimapBlueprintRt.sizeDelta = new Vector2(bpSizePx, bpSizePx);
+
+            Vector2 centerXZ = MinimapRadarSystem.BlueprintCenterXZ;
+            _minimapBlueprintRt.anchoredPosition = new Vector2(
+                -(playerPos.x - centerXZ.x) * pxPerMeter,
+                -(playerPos.z - centerXZ.y) * pxPerMeter);
+            _minimapPivotRt.localRotation = Quaternion.Euler(0f, 0f, yawDeg);
+        }
+
+        // 2. Orbit North ('N') compass indicator along edge
+        if (_minimapNorthBadgeRt != null)
+        {
+            Vector3 northRel = Quaternion.Euler(0f, -yawDeg, 0f) * Vector3.forward;
+            _minimapNorthBadgeRt.anchoredPosition = new Vector2(northRel.x, northRel.z) * (MinimapHalfViewportPx - 10f);
+        }
+
+        if (_minimapArenaNameText != null && LevelManager.Instance != null)
+        {
+            _minimapArenaNameText.text = LevelManager.Instance.CurrentMapName.ToUpperInvariant();
+        }
+
+        // 3. Check UAV Recon active state
+        bool uavOnline = UavDroneController.IsActiveForOwner(local.NetworkObjectId, out _);
+        if (_minimapTopFlare != null)
+        {
+            _minimapTopFlare.color = uavOnline ? Palette.AccentCyan : Palette.NeonOrange;
+        }
+        if (_minimapSweepLineRt != null)
+        {
+            if (_minimapSweepLineRt.gameObject.activeSelf != uavOnline)
+            {
+                _minimapSweepLineRt.gameObject.SetActive(uavOnline);
+            }
+            if (uavOnline)
+            {
+                float sweepAngle = -(Time.unscaledTime * 210f) % 360f;
+                _minimapSweepLineRt.localRotation = Quaternion.Euler(0f, 0f, sweepAngle);
+            }
+        }
+
+        // 4. AirStrike Danger Zones on Minimap
+        IReadOnlyList<MinimapRadarSystem.StrikeZonePing> zones = MinimapRadarSystem.StrikeZones;
+        int zUsed = 0;
+        for (int i = 0; i < zones.Count && zUsed < _minimapStrikeCircles.Count; i++)
+        {
+            RectTransform zRt = _minimapStrikeCircles[zUsed++];
+            if (!zRt.gameObject.activeSelf) zRt.gameObject.SetActive(true);
+            zRt.anchoredPosition = WorldToMinimapClamped(zones[i].Center, playerPos, yawDeg, pxPerMeter, false);
+            float diamPx = zones[i].Radius * 2f * pxPerMeter;
+            zRt.sizeDelta = new Vector2(diamPx, diamPx);
+            Image zImg = zRt.GetComponent<Image>();
+            if (zImg != null)
+            {
+                Color c = zones[i].IsFriendly ? Palette.AccentCyan : Palette.DangerCrimson;
+                c.a = 0.25f + 0.20f * Mathf.Sin(Time.unscaledTime * 18f);
+                zImg.color = c;
+            }
+        }
+        for (int i = zUsed; i < _minimapStrikeCircles.Count; i++)
+        {
+            if (_minimapStrikeCircles[i].gameObject.activeSelf) _minimapStrikeCircles[i].gameObject.SetActive(false);
+        }
+
+        // 5. Deployed Sentry Turrets on Minimap
+        int tUsed = 0;
+        foreach (SentryTurretController turret in SentryTurretController.AllActive)
+        {
+            if (turret == null || turret.IsDestroyed || tUsed >= _minimapTurretBlips.Count) continue;
+            MinimapBlipRefs tb = _minimapTurretBlips[tUsed++];
+            if (!tb.Root.gameObject.activeSelf) tb.Root.gameObject.SetActive(true);
+            tb.Root.anchoredPosition = WorldToMinimapClamped(turret.transform.position, playerPos, yawDeg, pxPerMeter, true);
+            tb.Img.color = turret.OwnerNetObjId == local.NetworkObjectId ? Palette.AccentCyan : Palette.NeonOrange;
+        }
+        for (int i = tUsed; i < _minimapTurretBlips.Count; i++)
+        {
+            if (_minimapTurretBlips[i].Root.gameObject.activeSelf) _minimapTurretBlips[i].Root.gameObject.SetActive(false);
+        }
+
+        // 6. Enemy Blips: Full Real-Time Positions when UAV Online, OR Gunfire Red Dots (CoD Unsuppressed Fire!)
+        int bUsed = 0;
+        if (uavOnline)
+        {
+            PlayerNetworkHealth[] all = FindObjectsByType<PlayerNetworkHealth>();
+            float pulse = 0.78f + 0.22f * Mathf.Sin(Time.unscaledTime * 10f);
+            for (int i = 0; i < all.Length && bUsed < _minimapEnemyBlips.Count; i++)
+            {
+                PlayerNetworkHealth p = all[i];
+                if (p == null || !p.IsSpawned || p.IsPlayerDead) continue;
+                if (p.NetworkObjectId == local.NetworkObjectId) continue;
+
+                MinimapBlipRefs blip = _minimapEnemyBlips[bUsed++];
+                if (!blip.Root.gameObject.activeSelf) blip.Root.gameObject.SetActive(true);
+                blip.Root.anchoredPosition = WorldToMinimapClamped(p.transform.position, playerPos, yawDeg, pxPerMeter, true);
+                Color c = Palette.NeonOrange;
+                c.a = pulse;
+                blip.Img.color = c;
+            }
+        }
+        else
+        {
+            IReadOnlyList<MinimapRadarSystem.GunfirePing> pings = MinimapRadarSystem.GunfirePings;
+            float now = Time.time;
+            for (int i = 0; i < pings.Count && bUsed < _minimapEnemyBlips.Count; i++)
+            {
+                MinimapRadarSystem.GunfirePing ping = pings[i];
+                if (ping.ShooterNetObjId == local.NetworkObjectId) continue;
+
+                float alpha = Mathf.Clamp01((ping.ExpireTime - now) / 1.4f);
+                if (alpha <= 0.02f) continue;
+
+                MinimapBlipRefs blip = _minimapEnemyBlips[bUsed++];
+                if (!blip.Root.gameObject.activeSelf) blip.Root.gameObject.SetActive(true);
+                blip.Root.anchoredPosition = WorldToMinimapClamped(ping.WorldPos, playerPos, yawDeg, pxPerMeter, true);
+                Color c = Palette.DangerCrimson;
+                c.a = alpha;
+                blip.Img.color = c;
+            }
+        }
+
+        for (int i = bUsed; i < _minimapEnemyBlips.Count; i++)
+        {
+            if (_minimapEnemyBlips[i].Root.gameObject.activeSelf) _minimapEnemyBlips[i].Root.gameObject.SetActive(false);
+        }
+    }
+
+    private static Vector2 WorldToMinimapClamped(Vector3 worldTarget, Vector3 playerPos, float yawDeg, float pxPerMeter, bool clampToEdge)
+    {
+        Vector3 d = worldTarget - playerPos;
+        Vector3 localRel = Quaternion.Euler(0f, -yawDeg, 0f) * new Vector3(d.x, 0f, d.z);
+        Vector2 uiPos = new Vector2(localRel.x * pxPerMeter, localRel.z * pxPerMeter);
+
+        if (clampToEdge)
+        {
+            float maxCoord = MinimapHalfViewportPx - 7f;
+            float peak = Mathf.Max(Mathf.Abs(uiPos.x), Mathf.Abs(uiPos.y));
+            if (peak > maxCoord && peak > 0.001f)
+            {
+                uiPos *= (maxCoord / peak);
+            }
+        }
+        return uiPos;
     }
 
     private void ShowKillstreakBanner(KillstreakBannerEvent e)
@@ -906,6 +1251,18 @@ public class HudManager : Manager<HudManager>
 
         Color accent = e.eIsAlert ? Palette.DangerCrimson : Palette.NeonOrange;
         if (_streakCalloutAccent != null) _streakCalloutAccent.color = accent;
+
+        if (_streakCalloutIcon != null)
+        {
+            Sprite icon = MinimapRadarSystem.GetKillstreakIcon(e.eStreakType);
+            _streakCalloutIcon.enabled = icon != null;
+            if (icon != null)
+            {
+                _streakCalloutIcon.sprite = icon;
+                _streakCalloutIcon.color = accent;
+            }
+        }
+
         if (_streakCalloutTitle != null)
         {
             _streakCalloutTitle.text = e.eTitle ?? string.Empty;

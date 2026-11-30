@@ -89,6 +89,7 @@ public class KillstreakBannerEvent : SDD.Events.Event
     public string eTitle { get; set; }
     public string eSubtitle { get; set; }
     public bool eIsAlert { get; set; }
+    public KillstreakType eStreakType { get; set; } = KillstreakType.None;
 }
 #endregion
 

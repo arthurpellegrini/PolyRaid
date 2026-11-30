@@ -77,6 +77,7 @@ public class LevelManager : Manager<LevelManager>
         GameSettings.OnSettingsChanged -= OnGameSettingsChanged;
         _lastAppliedLightingMode = (ArenaLightingMode)(-1);
         ArenaLightingDirector.RestoreMenuLighting();
+        MinimapRadarSystem.ClearAll();
         CleanupLocalMapReference();
         base.OnNetworkDespawn();
     }
@@ -101,6 +102,7 @@ public class LevelManager : Manager<LevelManager>
                 _currentMap = active;
                 UpdateSpawnTransforms();
                 ApplyLightingToCurrentArena();
+                MinimapRadarSystem.BakeArenaBlueprint(active);
                 yield break;
             }
             yield return null;

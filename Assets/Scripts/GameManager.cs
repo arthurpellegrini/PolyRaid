@@ -352,7 +352,8 @@ public class GameManager : Manager<GameManager>
             {
                 eTitle = friendly ? "DRONE UAV RECON ACTIF (20S)" : $"DRONE UAV ENNEMI — {ownerName.ToUpperInvariant()}",
                 eSubtitle = friendly ? "CIBLES RÉVÉLÉES SUR LE RADAR + VITESSE ACCRUE" : "VOTRE POSITION EST BALAYÉE PAR LE RADAR",
-                eIsAlert = !friendly
+                eIsAlert = !friendly,
+                eStreakType = KillstreakType.UavRecon
             });
         }
     }
@@ -369,7 +370,8 @@ public class GameManager : Manager<GameManager>
             {
                 eTitle = friendly ? "TOURELLE SENTINELLE DÉPLOYÉE" : $"ALERTE : TOURELLE DÉPLOYÉE PAR {ownerName.ToUpperInvariant()}",
                 eSubtitle = friendly ? "COUVERTURE AUTOMATIQUE ACTIVE (30S)" : "DÉTRUISEZ-LA OU RESTEZ À COUVERT",
-                eIsAlert = !friendly
+                eIsAlert = !friendly,
+                eStreakType = KillstreakType.SentryTurret
             });
         }
     }
@@ -386,7 +388,8 @@ public class GameManager : Manager<GameManager>
             {
                 eTitle = friendly ? "FRAPPE AÉRIENNE FURTIVE EN APPROCHE" : $"ALERTE : FRAPPE AÉRIENNE DE {ownerName.ToUpperInvariant()} !",
                 eSubtitle = friendly ? "IMPACT SUR LA ZONE DÉSIGNÉE" : "METTEZ-VOUS À L'ABRI DANS UN BÂTIMENT !",
-                eIsAlert = !friendly
+                eIsAlert = !friendly,
+                eStreakType = KillstreakType.AirStrike
             });
         }
     }

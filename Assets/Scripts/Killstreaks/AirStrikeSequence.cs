@@ -54,7 +54,9 @@ public class AirStrikeSequence : MonoBehaviour
         _neonBurnerMat = new Material(unlit) { color = Palette.NeonOrange };
         _ringMat = new Material(Shader.Find("Sprites/Default") ?? unlit);
 
-        // 1. Ground Neon Laser Target Ring (gives nearby players ~1.25s tactical warning!)
+        // 1. Ground Neon Laser Target Ring + Minimap Danger Zone Ping
+        bool isFriendly = PlayerController.LocalInstance != null && _ownerNetObjId == PlayerController.LocalInstance.NetworkObjectId;
+        MinimapRadarSystem.RegisterStrikeZone(_targetCenter, BlastRadius, isFriendly, 2.5f);
         GameObject ringGo = BuildGroundTargetRing(_targetCenter, BlastRadius);
         ProceduralAudio.Play3D(ProceduralAudio.GrenadeBeep, _targetCenter + Vector3.up * 1.5f, 0.90f, 0.02f, 65f);
 
